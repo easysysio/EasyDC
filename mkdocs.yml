@@ -24,6 +24,7 @@ nav:
       - Installation: install.md
       - Getting started: getting-started.md
       - Managing the domain: managing.md
+      - Signing in to Linux: linux-login.md
       - Health check: health-check.md
       - Reference: reference.md
 

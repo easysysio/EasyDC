@@ -140,34 +140,20 @@ user's keys can sign in as that user on every server that trusts the directory, 
 is held to the same rule as the admin groups. Every change is in the audit log as
 `user.ssh_key_add` or `user.ssh_key_remove`, with the fingerprint and never the key itself.
 
-**On each Linux server.** Join it to the domain with SSSD, then:
-
-1. SSSD's AD provider does not read the key attribute unless it is told to. In the
-   `[domain/…]` section of `/etc/sssd/sssd.conf`, add:
-
-        ldap_user_ssh_public_key = sshPublicKey
-
-2. Make sure the `ssh` responder runs: `ssh` in the `services` line of the `[sssd]` section
-   on older versions (newer ones start it when `sshd` asks), then restart SSSD.
-3. In `/etc/ssh/sshd_config`, add these lines, then reload `sshd`:
-
-        AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
-        AuthorizedKeysCommandUser nobody
-
-4. Check with `sss_ssh_authorizedkeys <user>`: it prints the user's keys, one per line.
-
-If it prints nothing for a user who has keys, look at the attribute's permissions: the server
-usually reads it as its own computer account, so *Authenticated Users* must be allowed to
-read it.
+**On each Linux server.** Join it to the domain with SSSD and tell `sshd` to ask SSSD for the
+keys. The steps, from the join to a working key login, and what to do when it does not work, are
+in [Signing in to Linux](linux-login.md).
 
 **What to know**
 
+- **Removing a key, disabling an account and locking one all refuse the key login**, once the
+  server has refreshed (`sudo sss_cache -u <user>`).
 - **A removed key stays usable for a while.** SSSD keeps what it reads from the directory for
   `entry_cache_timeout` seconds, 5400 (90 minutes) by default. To cut a key off now, run
   `sss_cache -u <user>` on the server, or lower the timeout for servers that matter.
-- **A key sign-in has no password check and gets no Kerberos ticket.** Disable or expire the
-  account as usual, and run `kinit` for network shares. Check on your servers that a disabled
-  account is refused, as it depends on how SSSD and `sshd` are set up there.
+- **A key sign-in has no password check and gets no Kerberos ticket.** Keep
+  `access_provider = ad` on the servers, so a disabled account is refused, and run `kinit` for
+  network shares.
 
 ## Groups
 

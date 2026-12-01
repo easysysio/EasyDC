@@ -1,0 +1,149 @@
+# Signing in to Linux with your domain account
+
+A Linux server joined to the domain lets people sign in with their domain account, by password
+or by an SSH key kept on the user in EasyDC. This page takes a new server from nothing to a
+working key login. The steps were tested on Ubuntu 24.04 against a Samba domain; on other
+distributions the package names and the SSH service name differ.
+
+For the keys themselves, and the one-time schema change they need, see
+[SSH keys](managing.md#ssh-keys).
+
+## What you need first
+
+- **The SSH keys tab ready.** Open a user in EasyDC and check that the tab is not grey. If it
+  is, apply the schema files first.
+- **DNS.** The server must use a domain controller as its DNS server, or `realm` cannot find
+  the domain.
+- **The same time.** A clock more than five minutes off breaks Kerberos. Run `chrony` or
+  `systemd-timesyncd`, pointed at your DCs.
+
+## 1. Join the server to the domain
+
+```bash
+sudo apt install realmd sssd sssd-tools sssd-ad adcli libnss-sss libpam-sss \
+    samba-common-bin oddjob oddjob-mkhomedir packagekit
+sudo realm discover lab.test
+sudo realm join -U Administrator lab.test
+```
+
+Check that the server knows a domain user:
+
+```bash
+id yariv
+```
+
+`realm join` writes `/etc/sssd/sssd.conf` with `use_fully_qualified_names = False`, so users
+sign in as `yariv` and not `yariv@lab.test`. If you turn that on, use the full name everywhere
+below.
+
+Home directories are made at first login by `pam_mkhomedir`, which `realm join` normally turns
+on. If a user lands in `/` with "Could not chdir to home directory", run
+`sudo pam-auth-update --enable mkhomedir`.
+
+## 2. Tell SSSD to read the key
+
+In `/etc/sssd/sssd.conf`, add two lines under `[domain/lab.test]`:
+
+```ini
+ldap_user_ssh_public_key = sshPublicKey
+ad_gpo_access_control = permissive
+```
+
+- The first is needed because SSSD does not read the key attribute unless told to.
+- The second was needed on our Samba lab. `realm join` sets `access_provider = ad`, and SSSD
+  then enforces the GPO login rules. They failed there, and every login was refused with
+  `pam_sss(sshd:account): Access denied ... 4 (System error)` in the log. Keep
+  `access_provider = ad`, so a disabled or expired account is still refused.
+
+Make sure `ssh` is in the `services` line of the `[sssd]` section (`services = nss, pam, ssh`;
+newer versions start it when `sshd` asks), then restart SSSD:
+
+```bash
+sudo systemctl restart sssd
+```
+
+The file must belong to root and be mode 600, or SSSD refuses to start.
+
+## 3. Tell sshd to ask SSSD
+
+Add these two lines to `/etc/ssh/sshd_config`:
+
+```
+AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
+AuthorizedKeysCommandUser nobody
+```
+
+Check the file, then reload the service:
+
+```bash
+sudo sshd -t
+sudo systemctl reload ssh      # Debian and Ubuntu
+sudo systemctl reload sshd     # RHEL, Rocky, Alma and Fedora
+```
+
+`sshd -t` prints nothing when the file is fine. Keep your current session open while you test
+the key from a second one, so a mistake cannot lock you out.
+
+## 4. Add the key and sign in
+
+A user makes a key on their own computer and gives the admin the **public** half:
+
+```bash
+ssh-keygen -t ed25519
+cat ~/.ssh/id_ed25519.pub
+```
+
+An admin pastes that one line into the user's **SSH keys** tab in EasyDC. Only an admin can
+add a key, and the private file, the one without `.pub`, never leaves the user's computer.
+
+Check on the server that SSSD sees it:
+
+```bash
+sss_ssh_authorizedkeys yariv
+```
+
+It prints the key. Then sign in from the user's computer:
+
+```bash
+ssh yariv@server
+```
+
+The fingerprint EasyDC shows next to the key is the same one `ssh-keygen -lf id_ed25519.pub`
+prints, so you can tell which key is which.
+
+## Taking access away
+
+All three were tested, each after running `sudo sss_cache -u <user>` on the server:
+
+| In EasyDC | Result |
+|---|---|
+| Remove the key | The key login is refused |
+| Disable the account | The login is refused, even with a valid key |
+| Lock the account | The login is refused |
+
+A key login has no password check, so a disabled or locked account is the only thing that stops
+it, and this is why `access_provider = ad` matters (see step 2).
+
+Without `sss_cache`, SSSD keeps what it read for `entry_cache_timeout` seconds, 5400 (90
+minutes) by default, so a change in EasyDC can take that long to reach a server. To cut someone
+off at once, run `sudo sss_cache -u <user>` on the servers that matter, or lower the timeout for
+them.
+
+To limit who may sign in to a server, whatever keys exist, use sshd, for example
+`AllowGroups linuxadmins` in `sshd_config`. Group names come from the domain.
+
+A key sign-in does not get a Kerberos ticket. For network shares, the user runs `kinit`.
+
+## When it does not work
+
+| What you see | What it means |
+|---|---|
+| `id yariv` finds nothing | The join, DNS or time is wrong. Fix this first; no key can work |
+| `sss_ssh_authorizedkeys yariv` prints nothing | Restart SSSD and run `sudo sss_cache -u yariv`. Check the `ldap_user_ssh_public_key` line. If both are right, the account SSSD uses may not be allowed to read `sshPublicKey`: *Authenticated Users* must be able to read it |
+| `Failed to reload sshd.service: Unit sshd.service not found` | On Debian and Ubuntu the service is `ssh` |
+| `Server accepts key`, then `Connection closed` | The server refused the session. Read `journalctl -u ssh`. `pam_sss ... 4 (System error)` is the GPO line in step 2 |
+| `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
+| `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
+
+The SSSD logs are in `/var/log/sssd/`. To get more detail, set `debug_level = 6` under
+`[domain/lab.test]` and `[pam]`, restart SSSD, and try again.
