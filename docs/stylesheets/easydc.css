@@ -279,3 +279,14 @@ body:not(:has(.es-home)) .md-typeset h3 {
 .md-copyright {
   color: var(--es-fg-4);
 }
+
+/* --------------------------------------------------------------------------
+   Docs: outlined buttons (the cookie banner's Manage settings) in dark mode
+   Material draws them in the primary color, navy on a near-black page. Hover
+   and focus keep Material's own colors.
+   -------------------------------------------------------------------------- */
+
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary, :hover, :focus) {
+  color: var(--es-accent-text);
+  border-color: var(--es-accent-text);
+}

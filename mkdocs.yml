@@ -121,8 +121,8 @@ extra:
 extra_css:
   # Bump ?v= whenever a stylesheet changes so browsers fetch the new file
   # instead of serving a cached copy.
-  - stylesheets/easysys.css?v=1
-  - stylesheets/easydc.css?v=1
+  - stylesheets/easysys.css?v=2
+  - stylesheets/easydc.css?v=2
 
 extra_javascript:
   # Makes the cookie banner's Accept button accept after an earlier Reject.

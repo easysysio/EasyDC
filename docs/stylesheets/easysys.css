@@ -1211,6 +1211,9 @@ body:has(.es-home) .md-content {
 
 /* ── screenshots ─────────────────────────────────────────────────────────── */
 .es-shot { margin: 0; }
+/* Material fits a figure to its content, which is only the caption until the
+   image loads. Full width, with the img's width and height, keeps its place. */
+.es-home .es-shot { width: 100%; }
 .es-shot img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid rgba(127, 127, 127, .25); box-shadow: 0 12px 32px rgba(15, 23, 42, .12); }
 .es-shot figcaption { margin-top: 10px; font-size: 14px; opacity: .75; }
 .es-shot--main { margin-top: 32px; }
