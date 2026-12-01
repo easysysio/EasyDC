@@ -14,6 +14,7 @@ mod models;
 mod remediate;
 mod replication;
 mod reports;
+mod origin;
 mod csv;
 mod sd;
 mod sshkey;
@@ -252,6 +253,7 @@ async fn main() {
     let app = Router::new()
         .merge(public)
         .merge(protected)
+        .layer(middleware::from_fn_with_state(state.clone(), origin::refuse_other_sites))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(middleware::map_response(security_headers))
         .with_state(state.clone());

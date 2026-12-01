@@ -315,7 +315,14 @@ Choose one:
 - Or turn EasyDC's HTTPS off with `EASYDC_TLS=off`, in `/etc/default/easydc`,
   `/etc/sysconfig/easydc`, or the container's environment. Firewall port 3000 to the proxy.
 
-!!! warning "A proxy without that header"
+EasyDC refuses changes sent by another site, and may need the proxy's help to tell. Over HTTPS,
+current browsers say so themselves. If people reach the proxy over plain HTTP, or with an old
+browser, it must pass on the address **and port** in their browser. Caddy does. In Nginx, add
+`proxy_set_header Host $http_host;` (`$host` leaves out the port). `X-Forwarded-Host` works
+too. Otherwise signing in and saving fail with *EasyDC refused this change, because it was
+sent by another site*.
+
+!!! warning "A proxy without X-Forwarded-Proto"
     It gets the redirect to HTTPS instead of the page. Add the header or set
     `EASYDC_TLS=off` when you upgrade to 0.6.
 

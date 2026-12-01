@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- EasyDC refuses changes sent by another site, including another port on the same host or another name in the same domain. Before, a web app there could have made changes as whoever was signed in to EasyDC in the same browser. If someone's sign-in was used, the attempt is in the audit log as `access.refused`.
+
+### Upgrade notes
+- If people reach EasyDC through a reverse proxy over plain HTTP, or with an old browser, the proxy must pass on the address and port in their browser. In Nginx, use `proxy_set_header Host $http_host;`. Otherwise signing in and saving are refused. Current browsers over HTTPS need no change.
+
 ## [0.7.2] - 2026-12-01
 
 ### Added

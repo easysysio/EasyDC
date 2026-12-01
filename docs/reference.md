@@ -44,6 +44,11 @@ few minutes; the audit log records it as failed, with the reason.
   the file to the service user.
 - **Admin passwords** are stored as bcrypt hashes. Sessions use an `HttpOnly`,
   `SameSite=Strict` cookie, marked `Secure` when the proxy reports HTTPS.
+- **Changes must come from EasyDC's own pages.** EasyDC checks the browser's `Sec-Fetch-Site`
+  header or, without it, `Origin`, and refuses a change sent by another site. `SameSite=Strict`
+  does not stop another port on the same host, or another name in the same domain. If
+  someone's sign-in was used, it is in the audit log as `access.refused`. See also
+  [reverse proxies](install.md#https).
 - **Two-factor sign-in** for local accounts uses TOTP. Recovery codes are stored hashed.
   The authenticator secrets are in `easydc.db`, so protect its backups like the bind
   passwords.

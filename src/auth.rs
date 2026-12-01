@@ -274,6 +274,29 @@ pub async fn require_auth(
     access::scope(access, next.run(request)).await
 }
 
+/// The account behind the request's session, if it could still be used. For
+/// requests refused before `require_auth`; does not count as activity.
+pub async fn signed_in(pool: &sqlx::SqlitePool, headers: &HeaderMap) -> Option<String> {
+    let token = extract_session_cookie(headers)?;
+    let row = sqlx::query("SELECT created_at, last_seen, username FROM sessions WHERE token = ?")
+        .bind(&token)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let created: i64 = row.get("created_at");
+    let seen: i64 = row.get::<Option<i64>, _>("last_seen").unwrap_or(created);
+    if session_state(created, seen, db::unix_now()) == SessionState::Expired {
+        return None;
+    }
+    let username: String = row.get::<Option<String>, _>("username")?;
+    db::access_for(pool, &username).await.ok().flatten().map(|a| a.username)
+}
+
+/// The server a path is about: 7 for `/servers/7/users`.
+pub fn server_in(path: &str) -> Option<i64> {
+    path.strip_prefix("/servers/")?.split('/').next()?.parse().ok()
+}
+
 /// What a local admin can still reach while two-factor is required of them
 /// and not set up yet.
 fn open_before_two_factor(route: &str) -> bool {
@@ -285,11 +308,7 @@ fn open_before_two_factor(route: &str) -> bool {
 /// JSON, `{"error": reason}`.
 pub async fn refuse(state: &AppState, actor: &str, headers: &HeaderMap, path: &str, need: Need) -> Response {
     let reason = access::refusal(need);
-    let server_id = path
-        .strip_prefix("/servers/")
-        .and_then(|r| r.split('/').next())
-        .and_then(|id| id.parse::<i64>().ok());
-    db::log_action(&state.db, actor, "access.refused", path, server_id, &Err(reason.clone())).await;
+    db::log_action(&state.db, actor, "access.refused", path, server_in(path), &Err(reason.clone())).await;
 
     if wants_json(headers) {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": reason }))).into_response();
