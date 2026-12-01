@@ -23,7 +23,6 @@ pub const STALE_DAYS: i64 = 90;
 
 const UAC_DISABLED: i64 = 0x0002;
 const UAC_PASSWD_NOTREQD: i64 = 0x0020;
-const UAC_DONT_EXPIRE_PASSWORD: i64 = 0x1_0000;
 const UAC_SERVER_TRUST_ACCOUNT: i64 = 0x2000;
 
 pub const PRIVILEGED_GROUPS: [&str; 4] =
@@ -273,9 +272,13 @@ impl FlaggedAccount {
     }
 }
 
+#[cfg(test)]
+pub fn flagged_for_tests(name: &str) -> FlaggedAccount {
+    FlaggedAccount { dn: format!("CN={name},DC=example,DC=test"), name: name.into(), uac: UAC_PASSWD_NOTREQD }
+}
+
 pub struct PasswordFlagScan {
     pub enabled: usize,
-    pub never_expires: Vec<String>,
     pub not_required: Vec<FlaggedAccount>,
     pub must_change: usize,
 }
@@ -290,7 +293,7 @@ pub async fn password_flags(conn: &mut ldap3::Ldap, base_dn: &str) -> LdapResult
     )
     .await?;
 
-    let mut scan = PasswordFlagScan { enabled: 0, never_expires: Vec::new(), not_required: Vec::new(), must_change: 0 };
+    let mut scan = PasswordFlagScan { enabled: 0, not_required: Vec::new(), must_change: 0 };
     for e in &entries {
         let uac = int_ci(e, "userAccountControl");
         if (uac & UAC_DISABLED) != 0 {
@@ -298,9 +301,6 @@ pub async fn password_flags(conn: &mut ldap3::Ldap, base_dn: &str) -> LdapResult
         }
         scan.enabled += 1;
         let name = attr_ci(e, "sAMAccountName");
-        if (uac & UAC_DONT_EXPIRE_PASSWORD) != 0 {
-            scan.never_expires.push(name.clone());
-        }
         if (uac & UAC_PASSWD_NOTREQD) != 0 {
             scan.not_required.push(FlaggedAccount { dn: e.dn.clone(), name, uac });
         }

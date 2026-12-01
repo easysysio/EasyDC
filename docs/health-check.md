@@ -20,13 +20,17 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Replication** | Replication partners | On every DC: a link with failed attempts or no success for a day fails, one quiet for over an hour or with automatic replication disabled warns, a DC with no inbound partners fails, and a DC EasyDC cannot reach warns. Skipped with a single DC |
 | **DNS** | Service location records | A required record is missing: the `_ldap`, `_kerberos`, `_kpasswd` and `_gc` SRV records, their `_msdcs` forms, each DC's host record, or its `<GUID>._msdcs` CNAME |
 | **Security** | LDAPS | Port 636 unreachable, or the certificate expires within **30 days** (warn) or has expired (fail) |
-| **Security** | Password and lockout policy | No minimum length (fail), or weaker than Samba's defaults — complexity off, no lockout, no expiry, no history (warn) |
+| **Security** | Password and lockout policy | No minimum length (fail), or weaker than Samba's defaults — complexity off, no lockout, no history (warn) |
 | **Security** | Machine account quota | `ms-DS-MachineAccountQuota` above 0, so any user can join machines |
 | **Security** | Anonymous LDAP access | `dSHeuristics` allows anonymous operations |
 | **Security** | Unconstrained delegation | An account other than a DC is trusted for unconstrained delegation |
 | **Security** | Privileged groups | A disabled account is still in Domain Admins, Enterprise Admins, Schema Admins or Administrators — directly or through nested groups |
 | **Hygiene** | Stale computers | Enabled computer accounts with no logon for **90 days** |
-| **Hygiene** | Password flags | Accounts flagged *password not required* (fail) or *password never expires* (warn) |
+| **Hygiene** | Password flags | Accounts flagged *password not required* (fail) |
+
+Passwords that never expire are not a finding, because
+[NIST advises](https://pages.nist.gov/800-63-4/sp800-63b.html) against making people change
+passwords on a schedule. The **Reports** page still lists those accounts.
 
 DNS records are looked up by full name across all of the domain's DNS partitions, so the
 check works whether `_msdcs` is part of the domain zone or a zone of its own.
@@ -41,8 +45,8 @@ check works whether `_msdcs` is part of the domain zone or a zone of its own.
 
 ## Hiding a finding
 
-Some warnings are known and accepted: a lab domain that needs no lockout, or a service account
-whose password never expires on purpose. An admin can hide such a finding with **Hide…** next
+Some warnings are known and accepted: a lab domain that needs no lockout, or a computer that
+is rarely switched on. An admin can hide such a finding with **Hide…** next
 to it, and choose how long:
 
 - **Until it changes.** The finding comes back as soon as the check finds something
@@ -104,8 +108,6 @@ A few rules keep the fixes safe:
   belongs to. That also ends whatever else that group grants, which the preview says.
 - Membership through an account's **primary group** cannot be removed this way. It is
   reported, but no fix is offered.
-- **Non-expiring passwords get no button.** They are usually service accounts, and
-  expiring one without warning breaks whatever uses it.
 
 Some findings have no button at all, because a wrong fix is hard to undo: FSMO roles,
 replication, missing DNS records, delegation and anonymous access. The hint under each

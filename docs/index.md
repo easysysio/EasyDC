@@ -268,7 +268,7 @@ Get started
 </div>
 <ul class="ed-check-list">
 <li>Computers with no logon for 90 days</li>
-<li>Accounts whose password is not required, or never expires</li>
+<li>Accounts whose password is not required</li>
 </ul>
 </div>
 </div>

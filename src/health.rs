@@ -1144,13 +1144,18 @@ async fn check_password_policy(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult
         Ok(e) => e,
         Err(e) => return c.skipped(format!("Could not read the domain object: {}", e)),
     };
+    judge_password_policy(c, &entry)
+}
 
-    let min_len = int_ci(&entry, "minPwdLength");
-    let props = int_ci(&entry, "pwdProperties");
-    let history = int_ci(&entry, "pwdHistoryLength");
-    let max_age = attr_ci(&entry, "maxPwdAge").parse::<i64>().unwrap_or(i64::MIN);
-    let lockout_threshold = int_ci(&entry, "lockoutThreshold");
-    let lockout_duration = attr_ci(&entry, "lockoutDuration").parse::<i64>().unwrap_or(0);
+/// The maximum age is shown but never a warning: NIST advises against making
+/// people change passwords on a schedule (SP 800-63B).
+fn judge_password_policy(c: CheckResult, entry: &SearchEntry) -> CheckResult {
+    let min_len = int_ci(entry, "minPwdLength");
+    let props = int_ci(entry, "pwdProperties");
+    let history = int_ci(entry, "pwdHistoryLength");
+    let max_age = attr_ci(entry, "maxPwdAge").parse::<i64>().unwrap_or(i64::MIN);
+    let lockout_threshold = int_ci(entry, "lockoutThreshold");
+    let lockout_duration = attr_ci(entry, "lockoutDuration").parse::<i64>().unwrap_or(0);
 
     let complexity = (props & PWD_COMPLEX) != 0;
     let mut c = c
@@ -1185,9 +1190,6 @@ async fn check_password_policy(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult
     if lockout_threshold == 0 {
         weak.push("no lockout");
     }
-    if days(max_age).is_none() {
-        weak.push("no expiry");
-    }
     if history == 0 {
         weak.push("no history");
     }
@@ -1201,7 +1203,7 @@ async fn check_password_policy(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult
         if min_len < 7 {
             parts.insert(0, "short minimum length");
         }
-        c = c.fix("Samba's own defaults are 7 characters with complexity required and a 42-day maximum age. The Password Policy page edits these.");
+        c = c.fix("Samba's own defaults are 7 characters, with complexity required. The Password Policy page edits these.");
         c.set(WARN, format!("Weaker than Samba's defaults: {}", parts.join(", ")))
             .link("Open Password Policy", "policy")
     } else {
@@ -1254,11 +1256,12 @@ async fn check_password_hygiene(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResul
         Ok(s) => s,
         Err(e) => return c.skipped(format!("Search failed: {}", e)),
     };
+    judge_password_flags(c, &scan)
+}
 
+/// Passwords that never expire are in the reports, not here.
+fn judge_password_flags(c: CheckResult, scan: &remediate::PasswordFlagScan) -> CheckResult {
     let mut c = c.line(format!("{} enabled user accounts", scan.enabled));
-    if !scan.never_expires.is_empty() {
-        c = c.line(format!("Password never expires: {}", scan.never_expires.join(", ")));
-    }
     if !scan.not_required.is_empty() {
         let names: Vec<&str> = scan.not_required.iter().map(|a| a.name.as_str()).collect();
         c = c.line(format!("Password not required: {}", names.join(", ")));
@@ -1273,17 +1276,9 @@ async fn check_password_hygiene(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResul
             format!("{} can have an empty password", plural(scan.not_required.len(), "account", "accounts")),
         )
         .fix("Clear the PASSWD_NOTREQD flag (0x0020) on these accounts and set a real password.")
-        .offer(remediate::password_flag_fix(&scan))
-    } else if !scan.never_expires.is_empty() {
-        // Deliberately no button: non-expiring passwords are usually service
-        // accounts, and expiring one unannounced breaks whatever uses it.
-        c.set(
-            WARN,
-            format!("{} with non-expiring passwords", plural(scan.never_expires.len(), "account", "accounts")),
-        )
-        .fix("Service accounts are the usual reason. Confirm each is intentional and rotate them on a schedule.")
+        .offer(remediate::password_flag_fix(scan))
     } else {
-        c.set(PASS, "No accounts with weak password flags")
+        c.set(PASS, "No account can have an empty password")
     }
 }
 
@@ -1515,5 +1510,72 @@ mod policy_tests {
         // it, on.
         assert!(!complexity_required(0x10));
         assert!(complexity_required(0x11));
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+    use crate::remediate::PasswordFlagScan;
+    use std::collections::HashMap;
+
+    fn check(id: &'static str) -> CheckResult {
+        CheckResult::new(id, "Security", "A check")
+    }
+
+    /// A policy with nothing to warn about, whose passwords never expire,
+    /// with `changes` made to it.
+    fn policy(changes: &[(&str, &str)]) -> CheckResult {
+        let mut attrs: HashMap<String, Vec<String>> = [
+            ("minPwdLength", "12"),
+            ("pwdProperties", "1"),
+            ("pwdHistoryLength", "24"),
+            ("maxPwdAge", "0"),
+            ("lockoutThreshold", "5"),
+            ("lockoutDuration", "-18000000000"),
+        ]
+        .iter()
+        .chain(changes)
+        .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+        .collect();
+        attrs.retain(|_, v| v != &[""]);
+        let entry = SearchEntry { dn: "DC=example,DC=test".into(), attrs, bin_attrs: HashMap::new() };
+        judge_password_policy(check("password_policy"), &entry)
+    }
+
+    #[test]
+    fn passwords_that_never_expire_are_no_warning() {
+        for never in ["0", "-9223372036854775808", ""] {
+            let c = policy(&[("maxPwdAge", never)]);
+            assert_eq!(c.status, PASS, "maxPwdAge {never:?}: {}", c.summary);
+            assert!(c.detail.iter().any(|l| l == "Maximum age: passwords never expire"), "still shown");
+        }
+        let weak = policy(&[("lockoutThreshold", "0")]);
+        assert_eq!(weak.summary, "Weaker than Samba's defaults: no lockout", "nothing about expiry");
+    }
+
+    #[test]
+    fn a_weak_policy_is_still_reported() {
+        for (key, value, said) in [
+            ("pwdProperties", "0", "complexity off"),
+            ("lockoutThreshold", "0", "no lockout"),
+            ("pwdHistoryLength", "0", "no history"),
+            ("minPwdLength", "6", "short minimum length"),
+        ] {
+            let c = policy(&[(key, value)]);
+            assert_eq!(c.status, WARN, "{said}");
+            assert!(c.summary.contains(said), "{}", c.summary);
+        }
+        assert_eq!(policy(&[("minPwdLength", "0")]).status, FAIL);
+    }
+
+    #[test]
+    fn only_a_password_that_is_not_required_is_reported() {
+        let mut scan = PasswordFlagScan { enabled: 3, not_required: Vec::new(), must_change: 1 };
+        assert_eq!(judge_password_flags(check("password_hygiene"), &scan).status, PASS);
+        scan.not_required.push(crate::remediate::flagged_for_tests("alice"));
+        let c = judge_password_flags(check("password_hygiene"), &scan);
+        assert_eq!(c.status, FAIL);
+        assert!(c.detail.iter().any(|l| l == "Password not required: alice"));
     }
 }

@@ -9,7 +9,11 @@ All notable changes to this project will be documented in this file.
 ### Security
 - EasyDC refuses changes sent by another site, including another port on the same host or another name in the same domain. Before, a web app there could have made changes as whoever was signed in to EasyDC in the same browser. If someone's sign-in was used, the attempt is in the audit log as `access.refused`.
 
+### Changed
+- The health check no longer warns when passwords never expire, in the domain policy or on an account, because NIST advises against making people change passwords on a schedule. The policy's maximum age is still shown, and the **Passwords that never expire** report still lists the accounts. Weak policies and accounts that need no password are still reported.
+
 ### Upgrade notes
+- A password finding hidden **until it changes** may show again once, if passwords that never expire were part of it. Hide it again if you still accept it. One hidden with **Always** stays hidden, so if you hid *Account password flags* that way because of passwords that never expire, show it again: otherwise it also hides accounts that need no password.
 - If people reach EasyDC through a reverse proxy over plain HTTP, or with an old browser, the proxy must pass on the address and port in their browser. In Nginx, use `proxy_set_header Host $http_host;`. Otherwise signing in and saving are refused. Current browsers over HTTPS need no change.
 
 ## [0.7.2] - 2026-12-01
