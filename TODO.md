@@ -6,22 +6,40 @@ Windows admin machine, and to hear about problems before users do. Rare, risky j
 
 Samba is GPLv3 and EasyDC is MIT. Read its source (`python/samba/netcmd/`) and Microsoft's
 MS-ADTS to learn what is written, but do not copy its code. Some of these ideas come from
-SAMADCON (AGPL-3.0) and Samba Conductor (Apache-2.0): use their docs, not their code or text.
+SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0) and samba-admin-webapp (MIT): use their
+docs, not their code or text.
 
-## 0.7.4: GPO folder permissions
+## 0.7.4: GPO folder permissions and site links
 
-- **Stop copying directory-only permissions to a new GPO's folder.** `for_gpo_folder` in
-  `src/sd.rs` keeps object ACEs, as Samba 4.17, 4.20, 4.21 and 4.22 do (4.13 and 4.15 do not;
-  4.14, 4.16, 4.18 and 4.19 were not checked). Samba 4.23 leaves them out and keeps deny entries
-  (Samba bug 14927), so do the same, and change the test that expects the old result. A newer
-  Samba does not fix this: EasyDC sets these permissions itself.
-  SAMADCON reports that object ACEs stop GPO creation on a Synology Directory Server, and give
-  files added later malformed permissions on Samba 4.22. Neither was reproduced with EasyDC.
-- **Test on LAB:** create a GPO, add a file to it with GPMC, and check both sets of permissions.
-  Note what `samba-tool ntacl sysvolcheck` says. A Samba that keeps object ACEs may report the
-  new GPO, perhaps LAB's own (4.19.5-Ubuntu) too.
-- **Explain in the release notes** that existing GPOs keep their old permissions, and what
-  `sysvolcheck` may report.
+Ready to release. Tested on LAB with Samba 4.19.5-Ubuntu:
+
+- **Permissions:** the folders and `GPT.INI` EasyDC made, and a file added with `smbclient`,
+  have no object ACEs. A normal user can read the file but cannot add one.
+- **Site links:** a link made with `samba-tool gpo setlink` is shown, and the GPO cannot be
+  deleted. After `samba-tool gpo dellink`, the GPO and its folder can be. The missing link in
+  0.7.3 was not checked on LAB.
+
+Tested on LAB26, a new domain with Samba 4.23.6 on Ubuntu 26.04:
+
+- **Permissions:** the main folder's permissions are exactly those `samba-tool gpo create`
+  sets. `sysvolcheck` accepts EasyDC's GPO, but reports `GPT.INI` in the GPO `samba-tool` made.
+- **Deleting:** EasyDC deleted its own GPO and the one `samba-tool` made, with their folders.
+
+Still to test, but not holding up the release:
+
+- **With Windows, which LAB does not have:** edit a GPO in GPMC and check that its new files
+  have no object ACEs (`OA` or `OD` in `samba-tool ntacl get --as-sddl`). Then check that a
+  Windows client applies the GPO.
+- **Changing a GPO's permissions in GPMC.** `Machine`, `User` and `GPT.INI` are protected from
+  inheritance, as after `sysvolreset`, but not in a GPO `samba-tool` makes. This is not new in
+  0.7.4. A change GPMC makes to the main folder may not reach them: a new editor might not be
+  able to update `GPT.INI`, or removed access might stay. If so, let them inherit, although
+  `sysvolcheck` will then report the GPO. This needs Windows too.
+- **`sysvolcheck` on LAB:** it may report the new GPO, because Samba 4.17, 4.20, 4.21 and 4.22
+  expect object ACEs (4.13, 4.15 and 4.23 do not; 4.14, 4.16, 4.18 and 4.19 were not checked).
+  Do not run `sysvolreset`: on a version that expects them, it would put them back.
+- **Not reproduced with EasyDC:** SAMADCON reports that object ACEs stop GPO creation on a
+  Synology Directory Server, and give new files malformed permissions on Samba 4.22.
 
 ## 0.7.x: after the redesign
 
@@ -33,6 +51,7 @@ SAMADCON (AGPL-3.0) and Samba Conductor (Apache-2.0): use their docs, not their 
 - **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
 - **Check HTTPS in the Docker image.**
 - **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
+  This needs a Windows computer too.
 - **Five more security checks:** accounts without Kerberos pre-authentication, user accounts
   with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
   Everyone or Anonymous in Pre-Windows 2000 Compatible Access. Check a new Samba domain on LAB
@@ -88,9 +107,9 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
   - each GPO's folder is there;
   - the version in `GPT.INI` matches the directory object;
   - the same files, with the same contents (SHA-256, because sync tools change timestamps);
-  - the permissions, but not by `samba-tool ntacl sysvolcheck`'s rules alone: SAMADCON found
-    that it also reports normal GPOs once they are edited, because new files inherit their
-    permissions. Work out the rules from GPOs edited in GPMC;
+  - the permissions, but not by `samba-tool ntacl sysvolcheck`'s rules alone. On Samba 4.23.6
+    it reports a GPO `samba-tool` has just made, because its files inherit their permissions.
+    SAMADCON found the same with edited GPOs. Work out the rules from GPOs edited in GPMC;
   - the path stored in the GPO (`gPCFileSysPath`) matches its GUID. Report one that does not,
     and never follow it: reads, edits and deletes all use the path built from the GUID;
   - the `scripts` folder, which holds logon scripts;
@@ -150,10 +169,25 @@ add sudo's own rules to the AD schema: that cannot be undone.
   List them, and keep their attributes when saving: a normal overwrite of a hidden file can
   fail with "access denied". Test deleting a GPO with read-only files too.
 - **Keep what EasyDC does not edit**, including item-level targeting, which decides who gets a
-  setting. Never add a `cpassword`.
+  setting. It has about 28 types of rules, which can be nested, so keep them exactly as they
+  are. Never add a `cpassword`.
 - **Test against files made by GPMC**, with every registry value type, including multi-line
   (`REG_MULTI_SZ`).
 - **Test every setting on real Windows clients** before it ships.
+
+## 0.8.x: who gets a GPO
+
+- **Show which GPOs should apply** to a user or computer, in what order, and why others do not.
+  Use links and their order, enforced links, blocked inheritance, sites, turned-off halves and
+  security filtering. Say that this is only a **prediction**, and list what it cannot check,
+  such as WMI filters and loopback. A GPO whose result depends on one of those is **unknown**.
+- **Security filtering: show it first, then edit it.** This chooses who a GPO applies to.
+  Computers usually still need Read access, even for user settings, so warn before that is
+  removed. Update the folder's permissions too, and undo the change if one part fails. Test
+  with real Windows clients.
+- **Copy a GPO, without its links**, after 0.8.0 editing. It needs a new GUID, new folder
+  permissions, and its own version numbers and paths. Never copy a saved password
+  (`cpassword`): refuse, and name the file. Remove everything if a step fails.
 
 ## 0.8.x: SSH public keys
 
@@ -333,7 +367,9 @@ it, do not try to replace it.
 - **Every restore shows a preview first**, like the health check fixes. Each change is recorded
   in the audit log, and only admins can restore.
 - **A docs page** on full DC backup with `samba-tool domain backup`. Include a practice restore
-  on an isolated network, because a restored DC must never reach the real domain.
+  on an isolated network, because a restored DC must never reach the real domain. Say which
+  account to use, because a limited one may not be able to save SYSVOL permissions. Check them
+  after the restore, with the same care about `sysvolcheck` as in 0.8.0.
 - **Test on LAB:** deleted users, groups and OUs, a changed group, a deleted DNS record, and
   a GPO whose files changed.
 
