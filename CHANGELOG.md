@@ -4,8 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-01
+
 ### Added
-- SSH public keys on a user, for SSSD. The user's details have an **SSH keys** tab to add and remove keys; each is checked first (no private keys, no weak RSA or DSA keys, no options in front) and shown with its fingerprint. Admins only, and recorded in the audit log. The first time, the tab guides you through adding the standard `sshPublicKey` attribute to the schema, with two files made for your domain, to apply one after the other. A new page, "Signing in to Linux", takes a server from the domain join to a key login.
+- SSH public keys on a user, for SSSD. The user's details have an **SSH keys** tab to add and remove keys; each is checked first (no private keys, no weak RSA or DSA keys, no options in front) and shown with its fingerprint. Admins only, and recorded in the audit log. The first time, the tab guides you through adding the standard `sshPublicKey` attribute to the schema, with two files made for your domain, to apply one after the other.
+- **Instructions for signing in to Linux with a domain account** are on the website: [Signing in to Linux](https://easydc.easysys.io/linux-login/). They take a server from the domain join and the SSSD and `sshd` settings to a working key login, and say what to do when it does not work. They were tested on Ubuntu 24.04 against a Samba domain: a key added in EasyDC signs in, and a removed key, a disabled account and a locked account are refused.
+
+### Upgrade notes
+- Nothing changes until you use SSH keys. The schema change they need is made by you, on the schema master, and **it cannot be undone**: it reaches every DC in the forest. Take a snapshot of every DC first. The SSH keys tab and the guide above explain how.
 
 ## [0.7.1] - 2026-11-25
 
