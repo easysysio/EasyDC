@@ -5,8 +5,8 @@ Windows admin machine, and to hear about problems before users do. Rare, risky j
 `samba-tool`. What earlier releases brought is in `CHANGELOG.md`.
 
 Samba is GPLv3 and EasyDC is MIT. Read its source (`python/samba/netcmd/`) and Microsoft's
-MS-ADTS to learn what is written, but do not copy its code. The same goes for SAMADCON
-(AGPL-3.0), where some of these ideas come from: use its docs, not its code or text.
+MS-ADTS to learn what is written, but do not copy its code. Some of these ideas come from
+SAMADCON (AGPL-3.0) and Samba Conductor (Apache-2.0): use their docs, not their code or text.
 
 ## 0.7.4: GPO folder permissions
 
@@ -37,6 +37,20 @@ MS-ADTS to learn what is written, but do not copy its code. The same goes for SA
   with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
   Everyone or Anonymous in Pre-Windows 2000 Compatible Access. Check a new Samba domain on LAB
   first, so its defaults, such as krbtgt's own SPN, are not reported.
+- **Test against a real Samba DC in CI.** The unit tests use no DC, and LAB has only 4.19.5.
+  Start a throwaway DC with one version, test the changes EasyDC makes to it, then add more
+  versions. Include GPO folder permissions, and use the results for the known problems below.
+- **Offer a PTR record** with a new A or AAAA record, when a matching reverse zone exists. Use
+  the most specific zone, and never change an existing PTR. If the PTR fails, keep the new
+  record and say so.
+- **Warn before changing DNS records the DCs need**, such as their own host, SRV and
+  `<GUID>._msdcs` records, or a zone's SOA and NS. Today only whole system zones are
+  protected. Work out which records they are, not just names starting with `_`, so DKIM,
+  DMARC and ACME records stay easy to edit.
+- **Copy EasyDC's database before an upgrade changes it.** Copy it safely with SQLite (not
+  just the file), only when a change is needed, and stop if that fails. Only EasyDC's account
+  may read the copies. Keep a few, and document how to go back. Do this before the next
+  database change.
 
 ### Samba version
 
@@ -108,6 +122,15 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
 - **Find GPOs that do nothing:** no active links, the half with the settings turned off, or
   settings whose client extension is not listed. The last two need the files in SYSVOL.
 
+### Before the sudo rules: test them with SSSD
+
+Samba Conductor's team says SSSD does not apply Samba's sudo rules: each Linux computer also
+needs `samba-gpupdate`, run regularly. They have not tested the two together. On the LAB client
+from `docs/linux-login.md`, add a rule with `samba-tool gpo manage sudoers`. Check what must be
+installed, how it runs regularly, that the rule works, and that removing it takes the right
+away. **Do this before building the feature.** If it works, add the steps to that guide. Do not
+add sudo's own rules to the AD schema: that cannot be undone.
+
 ### Then: edit GPO settings
 
 - **Back up the GPO before each edit**, in a format `samba-tool gpo restore` accepts, and stop
@@ -117,7 +140,7 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
   security options.
 - **Sudo rules for Linux computers.** View, add and remove the rules `samba-gpupdate` applies
   (`samba-tool gpo manage sudoers`). Ask for a password by default, and warn before a
-  `NOPASSWD` rule. Test on a real Linux client joined to the domain.
+  `NOPASSWD` rule. Build it only if the test above works, and say what each client needs.
 - **Write them as GPMC does:** the policy files, the version in both `GPT.INI` and the
   directory object, and the client extension lists, or clients silently ignore the change.
 - **Never leave an edit half saved.** Check first that every file and the directory object can
@@ -153,6 +176,16 @@ command for them.
   *password not required* either.
 - **If a group cannot be added**, keep the new user and name the group.
 
+## 0.8.x: Linux settings and lockouts
+
+- **Linux settings on a user:** login shell, home folder, UID and GID. SSSD often makes its own
+  IDs and ignores these, so say when they apply. Changing a UID can cut people off from their
+  files: check for duplicates, and warn with the old and new value. Admins only. Test on LAB,
+  with and without SSSD's ID mapping.
+- **Show lockouts on every DC.** Each DC keeps its own count of wrong passwords, and the Users
+  page reads from one. For a user, show every DC's count, last wrong password and lockout time,
+  to help find which DC gets the wrong passwords. A DC that cannot be reached is **unknown**.
+
 ## 0.9.0: self-service for domain users
 
 A separate site where people change their own password, contact details and SSH keys. Today
@@ -161,12 +194,23 @@ site with only Linux may not have.
 
 ### First: what to find out on LAB
 
+- **A separate, limited bind account**, used only by self-service, with only the rights it
+  needs: to write phone, mobile, office and SSH keys, on users in OUs the admin chooses. It
+  cannot reset passwords or change groups. Find the fewest rights it needs, including to send
+  a password change and to read the password policy that applies to a user, which the lockout
+  limits need. If it cannot read that policy, find another safe way before going on. Never
+  fall back to EasyDC's main bind account. This limits the damage from a bug, but not from
+  someone who takes over EasyDC, because one program holds both accounts. Only a separate
+  program would fully protect them, so decide whether that is worth it.
 - **Changing a password with the old one.** Delete the old `unicodePwd` and add the new one in
   one request, which makes it a change and not a reset. Check that Samba enforces the history and
   minimum age, and that a wrong old password counts towards the lockout.
 - **An expired password, or one that must be changed.** The user cannot sign in to the DC, so
-  check that EasyDC's bind account can send the change with the user's old password, and that
-  Samba says "expired" only when the password is right.
+  check that the limited account can send the change with the user's old password, and that
+  over LDAP Samba says "expired" only when the password is right. Never rely on Kerberos for
+  this: Samba Conductor found that it can say "expired" before checking the password.
+- **A new password that has not replicated yet.** Use the same DC to change the password and
+  to check it afterwards.
 
 ### The site
 
@@ -179,7 +223,7 @@ site with only Linux may not have.
   and end when the password changes or the account is disabled.
 - **Off until an admin turns it on** for a domain. Users need HTTPS (EasyDC's own, or a proxy's),
   and the DC needs `ldaps://`. With several domains, people sign in as `user@domain`.
-- **Not for admin accounts.** Refuse EasyDC's bind account, and every account only an EasyDC
+- **Not for admin accounts.** Refuse both bind accounts, and every account only an EasyDC
   admin may change. Check again on every change, not only at sign-in.
 - **Protect people from lockouts.** Anyone who can open the page could lock others out of the
   domain by guessing. Count tries per account, not per name typed (`ann`, `LAB\ann` and
@@ -203,7 +247,7 @@ site with only Linux may not have.
   setting, off by default, and needs the schema change. Adding a key asks for the current
   password again, because a key keeps working after a password change. After a password
   change, show the keys, so one nobody knows can be removed.
-- **EasyDC's bind account saves the details and keys**, because AD does not let users write
+- **The limited bind account saves the details and keys**, because AD does not let users write
   their own keys. Take the account only from the session, never from the request, and write
   only the fields listed here.
 - **Record every change** in the audit log, marked as self-service, with the key's fingerprint
@@ -231,17 +275,24 @@ site with only Linux may not have.
 - **Respect hidden findings.** Do not alert on a finding someone hid. One hidden until it
   changes alerts again when it comes back.
 
+- **Also send the audit log to the system log** (the journal, or the container's output), never
+  with secrets. Admins can forward it to another server, where someone who takes over EasyDC
+  cannot erase what was already sent. A tamper-evident log can come later.
+
 ## 0.10.x: attribute editor
 
 The most common remaining reason to open ADSI Edit.
 
 - **View first.** Every attribute of any object, searchable, with SIDs, GUIDs, dates and flags
   shown in readable form.
-- **Then edit, for admins only.** Read the schema to refuse system-only and computed
-  attributes, handle multi-valued ones, and show the old and new value before saving.
+- **Then edit, for admins only, and only attributes on a short list.** Editing is off until an
+  admin turns it on. Check each value, and add more attributes when people ask for them. A
+  general editor could let someone gain admin rights. Read the schema to refuse system-only
+  and computed attributes, handle multi-valued ones, and show the old and new value before
+  saving.
 - **Never show or write secrets**, such as `unicodePwd` and `supplementalCredentials`.
-- **Extra warning on attributes that grant access**, such as `userAccountControl`, SPNs and
-  delegation. Security descriptors stay read-only here.
+- **Never put attributes that grant access on the list**, such as `userAccountControl`, SPNs,
+  delegation, `sIDHistory` and `adminCount`. They and security descriptors stay read-only here.
 - **Record every change** in the audit log, with the old and new value.
 - **Do the same for EasyDC's other edits**, such as users, groups, policies and GPO links.
   Today the audit log has no field for them. Never record secrets, and limit the size of long
@@ -281,7 +332,8 @@ it, do not try to replace it.
 - **Write safely**, with the attribute editor's schema checks.
 - **Every restore shows a preview first**, like the health check fixes. Each change is recorded
   in the audit log, and only admins can restore.
-- **A docs page** on full DC backup with `samba-tool domain backup`.
+- **A docs page** on full DC backup with `samba-tool domain backup`. Include a practice restore
+  on an isolated network, because a restored DC must never reach the real domain.
 - **Test on LAB:** deleted users, groups and OUs, a changed group, a deleted DNS record, and
   a GPO whose files changed.
 
@@ -313,7 +365,11 @@ exactly when, and it misses a change that was undone in between.
 
 - **Tested upgrades** from older versions.
 - **A security review.**
-- **Kerberos for SMB.** GPO creation depends on NTLM today, and more domains turn it off.
+- **Kerberos for SMB.** GPO creation depends on NTLM today, and more domains turn it off. If
+  EasyDC also uses Kerberos for LDAPS, test TLS channel binding, which Samba can require.
+- **Ask for the password or 2FA code again** before changing admin accounts or groups, so a
+  stolen session is not enough. Make it work for domain sign-ins too, which have no EasyDC
+  TOTP, and limit wrong tries.
 
 ## Maybe later
 
@@ -352,11 +408,21 @@ exactly when, and it misses a change that was undone in between.
   - **Only a successful reset uses up the link.** Opening it does not, because mail filters open
     links to check them, and neither does a new password the DC refuses. Two tries at the same
     time must not both work.
+  - **A second factor**, if self-service has one by then. Ask anyone who has set it up.
+  - **A recovery address**, if there is one, must be confirmed first, with a 72-hour wait before
+    it gets reset links. Tell the old address when it changes.
   - **After a reset.** Unlock the account, end its self-service sessions, and do not sign the
     user in: they use the new password. Email them about every password or SSH key change in
     self-service, never with a password in it.
   - **Test** used, old, replaced and altered links, a fake `Host` header, and a locked account.
     Review its security, and document the mail setup.
+- **Invitation links**, so new users set their own first password. They need the mail settings
+  (0.10.0) and the same safe links as a reset. They also need an account that can set that
+  password, so they cannot use self-service's limited one as it is.
+- **Security keys (WebAuthn)** as a second factor.
+- **Full-domain backups with practice restores**, from EasyDC. Creating them needs a helper
+  with high rights on a DC, which EasyDC does not need today. Until then, the 0.11.0 docs page
+  covers it.
 - **A guide to using Kea DHCP with Samba AD DNS**, if users need it (easysysio/EasyDC#3), so DNS
   records stay up to date as devices get their addresses. The Samba wiki only covers ISC DHCP,
   which is no longer maintained. Test it on LAB first. EasyDC itself will not manage DHCP
