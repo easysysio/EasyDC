@@ -11,13 +11,15 @@ MS-ADTS to learn what is written, but do not copy its code. The same goes for SA
 ## 0.7.4: GPO folder permissions
 
 - **Stop copying directory-only permissions to a new GPO's folder.** `for_gpo_folder` in
-  `src/sd.rs` keeps object ACEs, as Samba 4.22 does. Samba 4.23 leaves them out and keeps deny
-  entries (Samba bug 14927), so do the same, and change the test that expects the old result.
+  `src/sd.rs` keeps object ACEs, as Samba 4.17, 4.20, 4.21 and 4.22 do (4.13 and 4.15 do not;
+  4.14, 4.16, 4.18 and 4.19 were not checked). Samba 4.23 leaves them out and keeps deny entries
+  (Samba bug 14927), so do the same, and change the test that expects the old result. A newer
+  Samba does not fix this: EasyDC sets these permissions itself.
   SAMADCON reports that object ACEs stop GPO creation on a Synology Directory Server, and give
   files added later malformed permissions on Samba 4.22. Neither was reproduced with EasyDC.
 - **Test on LAB:** create a GPO, add a file to it with GPMC, and check both sets of permissions.
-  Note the Samba version, and what `samba-tool ntacl sysvolcheck` says: 4.21 and 4.22 may
-  report the new GPO.
+  Note what `samba-tool ntacl sysvolcheck` says. A Samba that keeps object ACEs may report the
+  new GPO, perhaps LAB's own (4.19.5-Ubuntu) too.
 - **Explain in the release notes** that existing GPOs keep their old permissions, and what
   `sysvolcheck` may report.
 
@@ -35,6 +37,28 @@ MS-ADTS to learn what is written, but do not copy its code. The same goes for SA
   with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
   Everyone or Anonymous in Pre-Windows 2000 Compatible Access. Check a new Samba domain on LAB
   first, so its defaults, such as krbtgt's own SPN, are not reported.
+
+### Samba version
+
+No version is free of problems, and distributions add fixes without changing the version
+Samba reports: LAB says `4.19.5-Ubuntu`, without Ubuntu's package revision. So do not recommend
+one version, or call a distribution's package out of date because of its number.
+
+- **Show each DC's Samba version** on the Domain Controllers page and in the health check. Ask
+  each DC for `vendorVersion` in its rootDSE, by name, or it is not returned. Do not use
+  `operatingSystemVersion`, which is not the Samba version. If a DC cannot be reached or gives
+  no version, show **unknown**. Check `vendorName` too, so a Windows DC is not taken for Samba.
+- **Warn when DCs run different series**, such as 4.19 and 4.23. This is normal during an
+  upgrade, so the warning can be hidden. Show different builds of one series, but do not warn:
+  their numbers cannot show which one has more fixes. Never count **unknown** as a match.
+- **Keep a short list of known problems that affect EasyDC features**, with the affected
+  versions, what goes wrong, what to do and a source. Add one only after reproducing it, or
+  when Samba's code clearly shows the fix. For a distribution's package, say it may be
+  affected and the distribution may have fixed it. Never fail the check for one. Start after
+  the 0.7.4 tests, perhaps with the permissions new files in a GPO inherit, if reproduced.
+- **General update advice:** install the distribution's latest Samba updates. Anyone who built
+  Samba themselves needs the latest release of a series Samba still supports. Link to Samba's
+  security page. EasyDC does not go online to check.
 
 ## 0.8.0: SYSVOL drift detection, then GPO settings
 
