@@ -27,6 +27,15 @@ target
 
 # custome files
 easydc.db
+# SQLite's temporary files, which hold parts of the database
+easydc.db-*
+
+# What EasyDC writes when run from here: can hold real names
+/audit-archive/
+/easydc-health.log
+
+# macOS
+.DS_Store
 
 # Built documentation site — mkdocs build output
 /site/
