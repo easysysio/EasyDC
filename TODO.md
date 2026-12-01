@@ -110,8 +110,8 @@ site with only Linux may not have.
 - **Say the same thing** for a wrong password, an unknown user and an account that may not use
   it.
 - **Check where each change comes from.** Another port on the same host is the same site, so
-  `SameSite=Strict` does not stop one site from posting to the other. Both must check the
-  `Origin` header, also behind a proxy. EasyDC does not check it today.
+  `SameSite=Strict` does not stop one site from posting to the other. EasyDC already refuses
+  that (`src/origin.rs`): use the same check here.
 
 ### What people can do
 
