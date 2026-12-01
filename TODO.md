@@ -74,16 +74,85 @@ command for them.
 - **Test a key on an account whose password has expired.** Everything else was tested on LAB
   with a real Linux client (see `docs/linux-login.md`).
 
-## 0.9.0: monitoring and alerts
+## 0.9.0: self-service for domain users
+
+A separate site where people change their own password, contact details and SSH keys. Today
+someone whose password has expired is told to change it on a computer in the domain, which a
+site with only Linux may not have.
+
+### First: what to find out on LAB
+
+- **Changing a password with the old one.** Delete the old `unicodePwd` and add the new one in
+  one request, which makes it a change and not a reset. Check that Samba enforces the history and
+  minimum age, and that a wrong old password counts towards the lockout.
+- **An expired password, or one that must be changed.** The user cannot sign in to the DC, so
+  check that EasyDC's bind account can send the change with the user's old password, and that
+  Samba says "expired" only when the password is right.
+
+### The site
+
+- **Its own port, 4000**, serving only self-service pages, so a firewall can let users reach it
+  and block EasyDC itself. It can be changed, like `EASYDC_PORT`. Add it to the Docker image,
+  `compose.yaml`, the packages and the docs.
+- **Its own sign-in.** A separate page, cookie name, sessions table and wrong-password limits,
+  so nothing here can open an EasyDC page or pause an EasyDC sign-in. Cookies ignore the port,
+  so the names must differ. Sessions are short, hold the account's GUID and never its password,
+  and end when the password changes or the account is disabled.
+- **Off until an admin turns it on** for a domain. Users need HTTPS (EasyDC's own, or a proxy's),
+  and the DC needs `ldaps://`. With several domains, people sign in as `user@domain`.
+- **Not for admin accounts.** Refuse EasyDC's bind account, and every account only an EasyDC
+  admin may change. Check again on every change, not only at sign-in.
+- **Protect people from lockouts.** Anyone who can open the page could lock others out of the
+  domain by guessing. Count tries per account, not per name typed (`ann`, `LAB\ann` and
+  `ann@lab.test` are one), and include every old password typed in a change. Stop before the
+  domain's limit, or the limit of the password policy that applies to the user. Limit tries
+  per address too.
+- **Say the same thing** for a wrong password, an unknown user and an account that may not use
+  it.
+- **Check where each change comes from.** Another port on the same host is the same site, so
+  `SameSite=Strict` does not stop one site from posting to the other. Both must check the
+  `Origin` header, also behind a proxy. EasyDC does not check it today.
+
+### What people can do
+
+- **Change their password**, with the current one, and see the rules that apply before they
+  type. This works at sign-in too, when the password has expired. Forgotten passwords are left
+  out (see *Maybe later*).
+- **Edit their phone, mobile and office.** Their name, email, job title, department and manager
+  are shown but stay with admins, because apps use some of them to tell who someone is.
+- **Add and remove their SSH keys**, with the same checks as the SSH keys tab. This is a separate
+  setting, off by default, and needs the schema change. Adding a key asks for the current
+  password again, because a key keeps working after a password change. After a password
+  change, show the keys, so one nobody knows can be removed.
+- **EasyDC's bind account saves the details and keys**, because AD does not let users write
+  their own keys. Take the account only from the session, never from the request, and write
+  only the fields listed here.
+- **Record every change** in the audit log, marked as self-service, with the key's fingerprint
+  and never a password.
+
+### Before it ships
+
+- **Tests** that a self-service session opens no EasyDC page and an EasyDC session opens no
+  self-service page, that the EasyDC pages are not on port 4000, and that nobody can change
+  another account.
+- **A security review** of this part, because every domain user can reach it.
+- **Test on LAB:** right, wrong, reused and too new passwords; expired, locked and disabled
+  accounts; a password policy for one group; an admin account; and a key added here that signs
+  in on the Linux client.
+- **A docs page**, with the firewall and reverse proxy setup.
+
+## 0.10.0: monitoring and alerts
 
 - **Scheduled health checks**, using the checks EasyDC already has.
 - **Email and webhook alerts** for failed replication, expiring certificates, clock skew and
   lost FSMO roles.
+- **Mail settings** for them: an SMTP server, with TLS and its certificate checked, a sender
+  address and a test button. The SMTP password is never shown again.
 - **Alert on SYSVOL drift**, by running the 0.8.0 comparison on a schedule.
 - **Respect hidden findings.** Do not alert on a finding someone hid. One hidden until it
   changes alerts again when it comes back.
 
-## 0.9.x: attribute editor
+## 0.10.x: attribute editor
 
 The most common remaining reason to open ADSI Edit.
 
@@ -96,7 +165,7 @@ The most common remaining reason to open ADSI Edit.
   delegation. Security descriptors stay read-only here.
 - **Record every change** in the audit log, with the old and new value.
 
-## Before 0.10.0: test what Samba allows
+## Before 0.11.0: test what Samba allows
 
 The next two releases depend on the answers, so find out on LAB before designing them:
 
@@ -104,7 +173,7 @@ The next two releases depend on the answers, so find out on LAB before designing
   password, attributes and group memberships?
 - Can EasyDC read the replication data of attributes and group members over LDAP?
 
-## 0.10.0: backup and restore of directory objects
+## 0.11.0: backup and restore of directory objects
 
 Over LDAP, so it covers the objects but not everything a DC holds. The DC never hands out
 password hashes, and an object made again gets a new SID and GUID, so Windows treats it as a
@@ -134,7 +203,7 @@ it, do not try to replace it.
 - **Test on LAB:** deleted users, groups and OUs, a changed group, a deleted DNS record, and
   a GPO whose files changed.
 
-## 0.11.0: change history
+## 0.12.0: change history
 
 Builds on the snapshots. Comparing two of them shows what changed, but not who did it or
 exactly when, and it misses a change that was undone in between.
@@ -167,6 +236,38 @@ exactly when, and it misses a change that was undone in between.
 ## Maybe later
 
 - **SSO and a public API**, if users ask for them.
+- **Reset a forgotten password by email**, in self-service, with the mail settings from 0.10.0.
+  It would have its own setting, off by default. Settle these first:
+  - **Can people read the email?** If their mailbox uses their domain password, they may not be
+    able to when they forget it. A separate recovery address would help, but needs its own rules
+    for who can set and change it.
+  - **Who can change the address?** Whoever can read the email, or change the address in the
+    directory, could take over the account. Someone with rights only to change addresses would
+    gain the power to reset passwords. Say so next to the setting.
+  - **Password rules.** This is a reset, so Samba may skip the password history and minimum age.
+    Check on LAB whether its "policy hints" LDAP control makes it apply the history. If not, say
+    so next to the setting.
+
+  If it is built:
+  - **Who can use it.** Not admin accounts, EasyDC's bind account, or accounts that are disabled,
+    expired or may not change their password. Not accounts with no address, or one that another
+    account also has. Check again when the link is used.
+  - **The request.** Ask for the username, and send the link only to that account's address,
+    which people cannot change in self-service. Give the same answer, just as fast, whether or
+    not the account exists: send the email in the background, and record why none was sent in
+    the audit log. Limit requests per account, per address they come from and in total.
+  - **The link.** Random, with only its hash stored, for 15 minutes. A new one cancels the old,
+    and it stops working if the password or email address changes. Build it from a site address
+    set by an admin, never the request's `Host` header, which an attacker can fake. Keep it out
+    of logs, including the audit log, and out of the `Referer` header.
+  - **Only a successful reset uses up the link.** Opening it does not, because mail filters open
+    links to check them, and neither does a new password the DC refuses. Two tries at the same
+    time must not both work.
+  - **After a reset.** Unlock the account, end its self-service sessions, and do not sign the
+    user in: they use the new password. Email them about every password or SSH key change in
+    self-service, never with a password in it.
+  - **Test** used, old, replaced and altered links, a fake `Host` header, and a locked account.
+    Review its security, and document the mail setup.
 - **A guide to using Kea DHCP with Samba AD DNS**, if users need it (easysysio/EasyDC#3), so DNS
   records stay up to date as devices get their addresses. The Samba wiki only covers ISC DHCP,
   which is no longer maintained. Test it on LAB first. EasyDC itself will not manage DHCP
