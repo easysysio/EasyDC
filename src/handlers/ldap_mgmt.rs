@@ -2532,6 +2532,36 @@ mod users_page_tests {
         assert!(row("alice").contains(r#"data-needs="users""#));
     }
 
+    #[test]
+    fn the_panel_has_an_ssh_keys_tab_only_an_admin_can_change() {
+        let users = [user("alice")];
+        let tree = tree_of(vec![(format!("CN=Users,{BASE}"), false)], &users);
+        let mut c = Context::new();
+        c.insert("server", &server());
+        users_context(&mut c, &server(), BASE, &users, &tree, &ListView::default());
+        let html = tera().render("users.html", &c).unwrap();
+        let flat = html.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(r##"data-bs-target="#editSshKeys""##));
+        let pane = &flat[flat.find(r#"id="editSshKeys""#).unwrap()..];
+        let pane = &pane[..pane.find(r#"id="resetUserModal""#).unwrap()];
+        // Adding is behind the admin gate, and what is pasted is never autocompleted.
+        let add = &pane[pane.find(r#"data-needs="admin""#).unwrap()..];
+        assert!(add.contains("js-ssh-text") && add.contains("js-ssh-add"));
+        assert!(!pane[..pane.find(r#"data-needs="admin""#).unwrap()].contains("js-ssh-add"), "the add button is inside the gate");
+        assert!(pane.contains(r#"autocomplete="off""#));
+        // Until the schema has it, the tab says what to do, and has the file.
+        assert!(pane.contains("js-ssh-setup") && pane.contains("js-ssh-ldif"));
+        assert!(pane.contains("dsdb:schema update allowed"));
+        assert!(pane.contains("cannot be undone"));
+        // The script asks for the keys and changes them in place.
+        assert!(flat.contains("userUrl(user, 'ssh-keys')"));
+        assert!(flat.contains("userUrl(user, 'ssh-keys/add')"));
+        assert!(flat.contains("userUrl(user, 'ssh-keys/remove')"));
+        // The tab is grey until the schema is ready, and says why.
+        assert!(flat.contains("ssh-keys/status"));
+        assert!(flat.contains("classList.toggle('text-body-tertiary', !ready)"));
+    }
+
     fn view(ou: &str, nested: bool, status: &str) -> ListView {
         ListView {
             ou: if ou.is_empty() { String::new() } else { format!("{ou},{BASE}") },

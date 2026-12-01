@@ -70,20 +70,13 @@ With the sudo rules from 0.8.0, one place controls who can log in to Linux serve
 they can do there. Samba's schema has no attribute for SSH keys, and `samba-tool` has no
 command for them.
 
-- **Schema, once.** Add the standard `sshPublicKey` attribute and `ldapPublicKey` class.
-  Schema additions cannot be deleted, so test on LAB first. EasyDC detects whether the schema
-  is ready and, if not, shows the commands to run on the DC, like the functional level guide.
-  Do not use `altSecurityIdentities` instead: Kerberos uses it to map certificates to accounts.
-- **Keys on each user's page.** Add and remove keys, show fingerprints, reject weak or
-  malformed keys, and record every change in the audit log. Never handle private keys.
-- **Limit who can write keys to admins.** Anyone who can change this attribute can log in as
-  that user on every server.
 - **A report** of users with keys, flagging disabled accounts that still have them.
-- **Document the Linux side:** SSSD, and `AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys`
-  in `sshd`, how long a removed key can stay cached, and that a key login gets no Kerberos
-  ticket, so network shares may need `kinit`.
+- **Test the keys on LAB.** Apply the schema file on a lab DC, then add, list and remove a key
+  from the user's SSH keys tab. This part is built and unit-tested, but never ran against a
+  real Samba.
 - **Test on a real Linux client:** a key works, a removed key stops working, and disabled and
-  locked accounts are refused, because key login skips the password.
+  locked accounts are refused, because key login skips the password. Then correct the notes on
+  this in `docs/managing.md`, which today only says to check.
 
 ## 0.9.0: monitoring and alerts
 

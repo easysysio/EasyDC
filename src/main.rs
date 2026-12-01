@@ -16,6 +16,7 @@ mod replication;
 mod reports;
 mod csv;
 mod sd;
+mod sshkey;
 mod sites;
 mod spn;
 mod sysvol;
@@ -196,6 +197,11 @@ async fn main() {
         .route("/servers/:id/users/:username/edit", post(handlers::ldap_mgmt::update_user))
         .route("/servers/:id/users/:username/groups", get(handlers::ldap_mgmt::user_groups))
         .route("/servers/:id/users/:username/password-settings", get(handlers::ldap_mgmt::password_settings).post(handlers::ldap_mgmt::update_password_settings))
+        .route("/servers/:id/users/:username/ssh-keys", get(handlers::ssh_keys::list))
+        .route("/servers/:id/users/:username/ssh-keys/add", post(handlers::ssh_keys::add))
+        .route("/servers/:id/users/:username/ssh-keys/remove", post(handlers::ssh_keys::remove))
+        .route("/servers/:id/ssh-keys/schema.ldif", get(handlers::ssh_keys::schema_ldif))
+        .route("/servers/:id/ssh-keys/status", get(handlers::ssh_keys::status))
         .route("/servers/:id/users/:username/delete", post(handlers::ldap_mgmt::delete_user))
         .route("/servers/:id/users/:username/toggle", post(handlers::ldap_mgmt::toggle_user))
         .route("/servers/:id/users/:username/reset-password", post(handlers::ldap_mgmt::reset_password))

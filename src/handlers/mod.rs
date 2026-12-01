@@ -12,6 +12,7 @@ pub mod settings;
 pub mod setup;
 pub mod sites;
 pub mod spns;
+pub mod ssh_keys;
 pub mod two_factor;
 pub mod users_csv;
 

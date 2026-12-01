@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- SSH public keys on a user, for SSSD. The user's details have an **SSH keys** tab to add and remove keys; each is checked first (no private keys, no weak RSA or DSA keys, no options in front) and shown with its fingerprint. Admins only, and recorded in the audit log. The first time, the tab guides you through adding the standard `sshPublicKey` attribute to the schema, with a file made for your domain.
+
 ## [0.7.1] - 2026-11-25
 
 ### Added

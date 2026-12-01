@@ -122,6 +122,9 @@ pub fn need(method: &Method, route: &str) -> Need {
     };
     let first = rest.split('/').next().unwrap_or("");
     match first {
+        // Whoever can write a user's SSH keys can sign in as that user on every
+        // Linux server that takes its keys from the directory.
+        "users" if rest.ends_with("/ssh-keys/add") || rest.ends_with("/ssh-keys/remove") => Need::Admin,
         "users" => Need::Edit(Area::Users),
         "groups" => Need::Edit(Area::Groups),
         "computers" => Need::Edit(Area::Computers),
@@ -322,6 +325,8 @@ mod tests {
             "/servers/:id/health/fix",
             "/servers/:id/health/hide",
             "/servers/:id/health/show",
+            "/servers/:id/users/:username/ssh-keys/add",
+            "/servers/:id/users/:username/ssh-keys/remove",
             "/settings/accounts/new",
             "/settings/accounts/:username/delete",
             "/settings/accounts/:username/permissions",
@@ -331,6 +336,9 @@ mod tests {
             assert_eq!(post(admin_only), Need::Admin, "{admin_only}");
         }
         assert_eq!(need(&Method::GET, "/servers/:id/health"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/users/:username/ssh-keys"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/schema.ldif"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/status"), Need::Anyone);
     }
 
     #[test]

@@ -93,6 +93,8 @@ saves in some countries) and tabs all work, in UTF-8 or Windows' own encoding.
   password* is not an account flag in Active Directory but two entries in the user's
   permissions that deny the Change Password right to Everyone and to the user; EasyDC
   changes only those entries, and turning it off restores the defaults.
+- **SSH keys**, a tab in the user's details, keeps the public keys a user signs in to Linux
+  servers with, so that SSSD can hand them to `sshd`. See [SSH keys](#ssh-keys) below.
 - **Unlock** clears a lockout. Locked accounts carry a **Locked** badge in the list, with
   the count of bad password attempts. When the lockout duration runs out the account
   unlocks by itself, and the badge goes with it.
@@ -100,6 +102,66 @@ saves in some countries) and tabs all work, in UTF-8 or Windows' own encoding.
 !!! note
     Anything that writes a password — creating a user, resetting a password — needs the
     server added with an `ldaps://` URL.
+
+### SSH keys
+
+With a key kept on the user, one place says who can sign in to your Linux servers. SSSD reads
+the keys and `sshd` asks SSSD for them, so a key added or removed here applies to every server
+that is set up this way.
+
+**Once per domain, extend the schema.** Samba has no attribute for SSH keys, so the **SSH keys**
+tab starts with a short guide: it gives you a schema file made for your domain (the standard
+OpenSSH `sshPublicKey` attribute and `ldapPublicKey` class) and the commands to apply it on the
+DC that holds the schema master role. Samba refuses schema changes unless told otherwise, and
+**a schema change cannot be undone**, so back that DC up first. The change reaches the other
+DCs by replication. Once it is there, the tab lists the user's keys.
+
+**Adding a key.** Paste the one line in the `.pub` file, such as
+`ssh-ed25519 AAAA… name@host`. EasyDC checks it before saving and says what is wrong:
+
+- RSA keys under 2048 bits and DSA keys are refused; ed25519, ECDSA and security keys
+  (`sk-…`) are accepted.
+- A private key is refused. Never put one here.
+- Options in front of the key, such as `command=` or `from=`, are refused, because SSSD does
+  not pass them on to `sshd`.
+- A key already on the user is refused, and so is a twenty-first key.
+
+Each key is listed with its fingerprint, the same `SHA256:…` that `ssh-keygen -l` prints, so
+you can match it with what the user has. Remove one with ×.
+
+Only an **admin** can add or remove a key; Edit on Users is not enough. Whoever can write a
+user's keys can sign in as that user on every server that trusts the directory, so this
+is held to the same rule as the admin groups. Every change is in the audit log as
+`user.ssh_key_add` or `user.ssh_key_remove`, with the fingerprint and never the key itself.
+
+**On each Linux server.** Join it to the domain with SSSD, then:
+
+1. SSSD's AD provider does not read the key attribute unless it is told to. In the
+   `[domain/…]` section of `/etc/sssd/sssd.conf`, add:
+
+        ldap_user_ssh_public_key = sshPublicKey
+
+2. Make sure the `ssh` responder runs: `ssh` in the `services` line of the `[sssd]` section
+   on older versions (newer ones start it when `sshd` asks), then restart SSSD.
+3. In `/etc/ssh/sshd_config`, add these lines, then reload `sshd`:
+
+        AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
+        AuthorizedKeysCommandUser nobody
+
+4. Check with `sss_ssh_authorizedkeys <user>`: it prints the user's keys, one per line.
+
+If it prints nothing for a user who has keys, look at the attribute's permissions: the server
+usually reads it as its own computer account, so *Authenticated Users* must be allowed to
+read it.
+
+**What to know**
+
+- **A removed key stays usable for a while.** SSSD keeps what it reads from the directory for
+  `entry_cache_timeout` seconds, 5400 (90 minutes) by default. To cut a key off now, run
+  `sss_cache -u <user>` on the server, or lower the timeout for servers that matter.
+- **A key sign-in has no password check and gets no Kerberos ticket.** Disable or expire the
+  account as usual, and run `kinit` for network shares. Check on your servers that a disabled
+  account is refused, as it depends on how SSSD and `sshd` are set up there.
 
 ## Groups
 
