@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-01
+
 ### Fixed
 - EasyDC now finds GPO links on sites. They are on the GPO's Links page, and a GPO linked to a site cannot be deleted. Before, EasyDC only looked in the domain, so a GPO a site still used could be deleted. If EasyDC cannot check for links, it does not delete the GPO.
 - A new GPO's folder gets the permissions Samba 4.23 sets. Before, it also got directory-only entries, which mean nothing on files. SAMADCON, another Samba tool, reports that these stop GPO creation on a Synology Directory Server, and give files added later malformed permissions on Samba 4.22. Deny entries are now kept.
