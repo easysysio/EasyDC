@@ -167,6 +167,10 @@ exactly when, and it misses a change that was undone in between.
 ## Maybe later
 
 - **SSO and a public API**, if users ask for them.
+- **A guide to using Kea DHCP with Samba AD DNS**, if users need it (easysysio/EasyDC#3), so DNS
+  records stay up to date as devices get their addresses. The Samba wiki only covers ISC DHCP,
+  which is no longer maintained. Test it on LAB first. EasyDC itself will not manage DHCP
+  servers: Samba has none, and Kea has its own web interface, Stork.
 
 ## Not planned
 
