@@ -451,13 +451,13 @@ mod fix_tests {
             label: "Disable selected computers".into(),
             explain: "Re-enable on the Computers page.".into(),
             targets: vec![
-                FixTarget { key: "k1".into(), label: "GAMES$ — last logon 620 days ago".into() },
-                FixTarget { key: "k2".into(), label: "ROUGE$ — last logon 530 days ago".into() },
+                FixTarget { key: "k1".into(), label: "PC1$ — last logon 620 days ago".into() },
+                FixTarget { key: "k2".into(), label: "PC2$ — last logon 530 days ago".into() },
             ],
         });
         HealthReport {
-            domain: "hakim.family".into(),
-            base_dn: "DC=hakim,DC=family".into(),
+            domain: "example.test".into(),
+            base_dn: "DC=example,DC=test".into(),
             checks: vec![check],
             pass_count: 0,
             warn_count: 1,
@@ -481,7 +481,7 @@ mod fix_tests {
         let flat = html.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains(r#"name="t0" value="k1""#));
         assert!(flat.contains(r#"name="t1" value="k2""#));
-        assert!(html.contains("GAMES$ — last logon 620 days ago"));
+        assert!(html.contains("PC1$ — last logon 620 days ago"));
     }
 
     #[test]
@@ -491,10 +491,10 @@ mod fix_tests {
         c.insert("kind", "disable_stale_computers");
         c.insert("keys", &vec!["k1", "k2"]);
         c.insert("stage", "preview");
-        c.insert("preview", &vec!["Disable computer GAMES$ (last logon 620 days ago)"]);
+        c.insert("preview", &vec!["Disable computer PC1$ (last logon 620 days ago)"]);
         c.insert("skipped", &1usize);
         let html = tera().render("health_fix.html", &c).expect("renders");
-        assert!(html.contains("Disable computer GAMES$"));
+        assert!(html.contains("Disable computer PC1$"));
         assert!(html.contains(r#"name="stage" value="apply""#));
         assert!(html.contains(r#"name="t1" value="k2""#));
         assert!(html.contains("Apply 1 change"));
@@ -511,8 +511,8 @@ mod fix_tests {
         c.insert(
             "outcomes",
             &vec![
-                ("Disable computer GAMES$".to_string(), None::<String>),
-                ("Disable computer ROUGE$".to_string(), Some("insufficient access".to_string())),
+                ("Disable computer PC1$".to_string(), None::<String>),
+                ("Disable computer PC2$".to_string(), Some("insufficient access".to_string())),
             ],
         );
         c.insert("failed", &1usize);

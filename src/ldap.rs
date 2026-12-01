@@ -5265,13 +5265,13 @@ mod dns_name_tests {
 
     #[test]
     fn roundtrip_ptr_target() {
-        let name = "win10.hakim.family";
+        let name = "win10.example.test";
         assert_eq!(parse_dns_rpc_name(&encode_dns_rpc_name(name)), name);
     }
 
     #[test]
     fn ptr_record_header_is_valid_zone_record() {
-        let rec = build_dns_record_binary("PTR", "easylog.hakim.family", 3600).unwrap();
+        let rec = build_dns_record_binary("PTR", "easylog.example.test", 3600).unwrap();
         // wType = 12 (PTR), little-endian
         assert_eq!(u16::from_le_bytes([rec[2], rec[3]]), 12);
         // version = 5, rank = DNS_RANK_ZONE (0xF0) — required or Samba shows Records=0
@@ -5283,10 +5283,10 @@ mod dns_name_tests {
 
     #[test]
     fn ptr_record_roundtrips_through_parse() {
-        let rec = build_dns_record_binary("PTR", "easylog.hakim.family", 3600).unwrap();
+        let rec = build_dns_record_binary("PTR", "easylog.example.test", 3600).unwrap();
         let (rtype, value, ttl) = parse_dns_record_binary(&rec).unwrap();
         assert_eq!(rtype, "PTR");
-        assert_eq!(value, "easylog.hakim.family");
+        assert_eq!(value, "easylog.example.test");
         assert_eq!(ttl, 3600);
     }
 }
@@ -5297,13 +5297,14 @@ mod zone_tests {
 
     /// The SOA Samba itself stores for 9.168.192.in-addr.arpa on a live DC:
     /// serial 2, TTL 3600, refresh 900, retry 600, expire 86400, minimum 3600,
-    /// primary dc1.hakim.family, responsible party hostmaster.hakim.family.
+    /// primary dc1.example.test, responsible party hostmaster.example.test.
     /// Building the same record from scratch must reproduce it byte for byte.
-    const REAL_SOA: &str = "4300060005f000000200000000000e1000000000000000000000000200000384000002580001518000000e101203036463310568616b696d0666616d696c790019030a686f73746d61737465720568616b696d0666616d696c7900";
+    /// (The domain name was swapped for one of the same encoded length.)
+    const REAL_SOA: &str = "4300060005f000000200000000000e1000000000000000000000000200000384000002580001518000000e10120303646331076578616d706c6504746573740019030a686f73746d6173746572076578616d706c65047465737400";
 
     #[test]
     fn soa_matches_what_samba_stores() {
-        let built = build_soa_record("dc1.hakim.family", "hostmaster.hakim.family", 2, 3600);
+        let built = build_soa_record("dc1.example.test", "hostmaster.example.test", 2, 3600);
         assert_eq!(to_hex(&built), REAL_SOA);
     }
 
@@ -5499,16 +5500,16 @@ mod review_fix_tests {
     #[test]
     fn wildcard_zone_names_are_rejected_before_lookup() {
         assert!(validate_zone_name("*").is_err());
-        assert!(validate_zone_name("h*").is_err());
-        assert!(validate_zone_name("hakim.*").is_err());
+        assert!(validate_zone_name("e*").is_err());
+        assert!(validate_zone_name("example.*").is_err());
     }
 
     #[test]
     fn the_realm_and_internal_zones_are_protected() {
-        let base = "DC=hakim,DC=family";
-        assert!(refuse_protected_zone("hakim.family", base).is_err());
-        assert!(refuse_protected_zone("HAKIM.FAMILY", base).is_err());
-        assert!(refuse_protected_zone("_msdcs.hakim.family", base).is_err());
+        let base = "DC=example,DC=test";
+        assert!(refuse_protected_zone("example.test", base).is_err());
+        assert!(refuse_protected_zone("EXAMPLE.TEST", base).is_err());
+        assert!(refuse_protected_zone("_msdcs.example.test", base).is_err());
         assert!(refuse_protected_zone("RootDNSServers", base).is_err());
         assert!(refuse_protected_zone("10.168.192.in-addr.arpa", base).is_ok());
     }
@@ -5648,8 +5649,9 @@ mod account_toggle_tests {
 mod dns_record_tests {
     use super::*;
 
-    /// `_ldap._tcp` -> dc1 as Samba stored it on a live DC (serial 110, TTL 900).
-    const DC1_LDAP_SRV: &str = "1a00210005f000006e0000000000038400000000000000000000006401851203036463310568616b696d0666616d696c7900";
+    /// `_ldap._tcp` -> dc1 as Samba stored it on a live DC (serial 110, TTL 900),
+    /// with the domain name swapped for one of the same encoded length.
+    const DC1_LDAP_SRV: &str = "1a00210005f000006e000000000003840000000000000000000000640185120303646331076578616d706c65047465737400";
 
     fn hex(s: &str) -> Vec<u8> {
         from_hex(s).unwrap()
@@ -5658,21 +5660,21 @@ mod dns_record_tests {
     #[test]
     fn srv_is_encoded_exactly_as_samba_stores_it() {
         let samba = hex(DC1_LDAP_SRV);
-        let ours = build_dns_record_binary("SRV", "0 100 389 dc1.hakim.family", 900).unwrap();
+        let ours = build_dns_record_binary("SRV", "0 100 389 dc1.example.test", 900).unwrap();
         // Same length, type, TTL and data; ours has serial 0, like every add.
         assert_eq!(ours[0..4], samba[0..4]);
         assert_eq!(ours[12..16], samba[12..16]);
         assert_eq!(ours[24..], samba[24..]);
         assert_eq!(
             parse_dns_record_binary(&ours).unwrap(),
-            ("SRV".to_string(), "0 100 389 dc1.hakim.family".to_string(), 900)
+            ("SRV".to_string(), "0 100 389 dc1.example.test".to_string(), 900)
         );
     }
 
     #[test]
     fn samba_srv_records_display_correctly() {
         let (_, value, ttl) = parse_dns_record_binary(&hex(DC1_LDAP_SRV)).unwrap();
-        assert_eq!((value.as_str(), ttl), ("0 100 389 dc1.hakim.family", 900));
+        assert_eq!((value.as_str(), ttl), ("0 100 389 dc1.example.test", 900));
     }
 
     /// dnsp.idl marks MX like SRV: priority 10 is stored 00 0a, or Samba
@@ -5724,13 +5726,13 @@ mod dns_record_tests {
     #[test]
     fn an_edit_keeps_the_header_and_changes_value_and_ttl() {
         let old = hex(DC1_LDAP_SRV);
-        let new = edited_record(&old, "5 50 636 dc1.hakim.family", 3600).unwrap();
+        let new = edited_record(&old, "5 50 636 dc1.example.test", 3600).unwrap();
         // version, rank, flags, serial and timestamp are untouched.
         assert_eq!(new[2..12], old[2..12]);
         assert_eq!(new[16..24], old[16..24]);
         assert_eq!(
             parse_dns_record_binary(&new).unwrap(),
-            ("SRV".to_string(), "5 50 636 dc1.hakim.family".to_string(), 3600)
+            ("SRV".to_string(), "5 50 636 dc1.example.test".to_string(), 3600)
         );
     }
 
@@ -6062,9 +6064,9 @@ mod group_tests {
 
     #[test]
     fn members_of_every_kind() {
-        let user = member_from_entry(&entry("CN=yariv,CN=Users,DC=x", &[
+        let user = member_from_entry(&entry("CN=alice,CN=Users,DC=x", &[
             ("objectClass", &["top", "person", "organizationalPerson", "user"]),
-            ("sAMAccountName", &["yariv"]), ("mail", &["y@x"]), ("userAccountControl", &["512"])]));
+            ("sAMAccountName", &["alice"]), ("mail", &["y@x"]), ("userAccountControl", &["512"])]));
         assert_eq!((user.kind, user.detail.as_str(), user.enabled), ("user", "y@x", Some(true)));
 
         let pc = member_from_entry(&entry("CN=PC1,CN=Computers,DC=x", &[
@@ -6186,7 +6188,7 @@ mod pso_tests {
         let user = c(&["top", "person", "organizationalPerson", "user"]);
         let computer = c(&["top", "person", "organizationalPerson", "user", "computer"]);
         let group = c(&["top", "group"]);
-        assert!(check_pso_target("yariv", &user, 0).is_ok());
+        assert!(check_pso_target("alice", &user, 0).is_ok());
         assert!(check_pso_target("PC1$", &computer, 0).is_err());
         assert!(check_pso_target("Team", &group, -2147483646).is_ok());
         let err = check_pso_target("All", &group, -2147483640).unwrap_err();

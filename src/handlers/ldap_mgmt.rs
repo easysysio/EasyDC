@@ -3100,7 +3100,7 @@ mod groups_page_tests {
         c.insert("group", &group("Administrators", -2147483643, true));
         c.insert("members", &members);
         c.insert("member_of", &member_of);
-        c.insert("candidates", &vec!["yariv".to_string(), "Domain Admins".to_string()]);
+        c.insert("candidates", &vec!["alice".to_string(), "Domain Admins".to_string()]);
         if let Some(e) = error {
             c.insert("error", e);
         }
@@ -3125,7 +3125,7 @@ mod groups_page_tests {
     #[test]
     fn members_of_every_kind_are_listed_and_removable_by_dn() {
         let html = members_page(
-            vec![member("Domain Admins", "group", None), member("yariv", "user", Some(true)),
+            vec![member("Domain Admins", "group", None), member("alice", "user", Some(true)),
                  member("PC1$", "computer", Some(false)), member("Authenticated Users", "foreign", None)],
             vec![group("Parent Group", -2147483640, false)],
             None,
@@ -3136,7 +3136,7 @@ mod groups_page_tests {
         // Each row's remove button carries the member's DN to one shared dialog.
         assert_eq!(html.matches(r##"data-bs-target="#removeMemberModal""##).count(), 4);
         assert_eq!(html.matches(r#"id="removeMemberModal""#).count(), 1);
-        assert!(html.contains(r#"data-dn="CN=yariv,CN=Users,DC=example,DC=com""#));
+        assert!(html.contains(r#"data-dn="CN=alice,CN=Users,DC=example,DC=com""#));
         assert!(html.contains(r#"<input type="hidden" name="member_dn" data-fill="dn">"#));
         assert!(html.contains("/groups/Parent%20Group/members"), "member of");
         assert!(html.contains(r#"<option value="Domain Admins">"#));
@@ -3166,8 +3166,8 @@ mod groups_page_tests {
         assert!(f.scope.is_none() && f.kind.is_none());
         let f: UpdateGroupForm = serde_urlencoded::from_str("description=&scope=universal&kind=security").unwrap();
         assert_eq!(f.scope.as_deref(), Some("universal"));
-        let f: AddMemberForm = serde_urlencoded::from_str("username=yariv").unwrap();
-        assert_eq!(f.member, "yariv");
+        let f: AddMemberForm = serde_urlencoded::from_str("username=alice").unwrap();
+        assert_eq!(f.member, "alice");
     }
 }
 

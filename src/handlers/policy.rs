@@ -433,14 +433,14 @@ mod tests {
         c.insert("pso_supported", &true);
         c.insert("domain_level", &4);
         c.insert("psos", &psos);
-        c.insert("candidates", &vec!["yariv".to_string(), "Domain Admins".to_string()]);
+        c.insert("candidates", &vec!["alice".to_string(), "Domain Admins".to_string()]);
         c
     }
 
     #[test]
     fn policies_for_groups_are_listed_with_their_targets() {
         let html = tera()
-            .render("policy.html", &pso_ctx(vec![pso("Admin Policy", &[("Domain Admins", "group"), ("yariv", "user")])]))
+            .render("policy.html", &pso_ctx(vec![pso("Admin Policy", &[("Domain Admins", "group"), ("alice", "user")])]))
             .expect("renders");
         assert!(html.contains("precedence 5"));
         assert!(html.contains("At least <strong>14</strong> characters, complex"));
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn the_check_answers() {
         let mut c = pso_ctx(vec![]);
-        c.insert("check_user", "yariv");
+        c.insert("check_user", "alice");
         c.insert("check_result", "Admin Policy");
         let html = tera().render("policy.html", &c).expect("renders");
         assert!(html.contains("<strong>Admin Policy</strong>."));

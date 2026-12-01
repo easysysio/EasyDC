@@ -533,13 +533,13 @@ mod tests {
 
     #[test]
     fn keys_are_stable_and_distinct() {
-        let a = key_of(&["stale", "CN=GAMES,CN=Computers,DC=hakim,DC=family"]);
-        assert_eq!(a, key_of(&["stale", "CN=GAMES,CN=Computers,DC=hakim,DC=family"]));
+        let a = key_of(&["stale", "CN=PC1,CN=Computers,DC=example,DC=test"]);
+        assert_eq!(a, key_of(&["stale", "CN=PC1,CN=Computers,DC=example,DC=test"]));
         // DNs compare case-insensitively in the directory, and so do keys.
-        assert_eq!(a, key_of(&["stale", "cn=games,cn=computers,dc=hakim,dc=family"]));
-        assert_ne!(a, key_of(&["stale", "CN=ROUGE,CN=Computers,DC=hakim,DC=family"]));
+        assert_eq!(a, key_of(&["stale", "cn=pc1,cn=computers,dc=example,dc=test"]));
+        assert_ne!(a, key_of(&["stale", "CN=PC2,CN=Computers,DC=example,DC=test"]));
         // The kind is part of the key, so a key from one fix cannot drive another.
-        assert_ne!(a, key_of(&["passwd_notreqd", "CN=GAMES,CN=Computers,DC=hakim,DC=family"]));
+        assert_ne!(a, key_of(&["passwd_notreqd", "CN=PC1,CN=Computers,DC=example,DC=test"]));
         // Parts are separated, so shifting text between them changes the key.
         assert_ne!(key_of(&["ab", "c"]), key_of(&["a", "bc"]));
         assert_eq!(a.len(), 16);
