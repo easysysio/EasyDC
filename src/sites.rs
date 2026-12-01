@@ -79,7 +79,7 @@ pub async fn config_dn(conn: &mut ldap3::Ldap, base_dn: &str) -> String {
         .unwrap_or_else(|| format!("CN=Configuration,{base_dn}"))
 }
 
-fn sites_dn(config: &str) -> String {
+pub(crate) fn sites_dn(config: &str) -> String {
     format!("CN=Sites,{config}")
 }
 

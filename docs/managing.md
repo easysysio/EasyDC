@@ -270,10 +270,23 @@ disabled), delete them, and **link or unlink** them to OUs.
 
 Creating a GPO makes the directory object and its SYSVOL folder (`Machine`, `User` and
 `GPT.INI`), with folder permissions that match the object, as `samba-tool gpo create` does.
-If any step fails, both are removed again.
+If any step fails, both are removed again. The folder's permissions are the ones Samba 4.23
+sets. `samba-tool ntacl sysvolcheck` from an older Samba may expect different ones and report
+the GPO.
+
+**Links** shows where a GPO is linked: the domain, OUs and sites. Links on a site are shown,
+but EasyDC cannot change them yet. To remove one, use the Group Policy Management Console, or
+this on a DC:
+
+```bash
+samba-tool gpo dellink "CN=<site>,CN=Sites,CN=Configuration,DC=example,DC=com" "{<GPO ID>}" -U Administrator
+```
+
+In a child domain, `CN=Configuration` is under the forest's root domain.
 
 Deleting a GPO removes the object and its folder, **including any settings in it**. EasyDC
-refuses to delete the two default GPOs, or a GPO that is still linked to an OU.
+refuses to delete the two default GPOs, or a GPO still linked to the domain, an OU or a site,
+even if the link is disabled. If it cannot check for links, it does not delete the GPO.
 
 !!! info "What this needs"
     - EasyDC must reach **TCP port 445** on the PDC emulator, and the bind account must be

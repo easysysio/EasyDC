@@ -3369,6 +3369,7 @@ mod computer_gpo_page_tests {
             links: vec![GpoLink {
                 ou_dn: "OU=Sales,DC=example,DC=com".to_string(),
                 ou_name: "Sales".to_string(),
+                site: false,
                 link_flags: 0,
                 link_status: "Enabled".to_string(),
             }],
@@ -3377,6 +3378,26 @@ mod computer_gpo_page_tests {
         let html = render("gpo_links.html", &gpo_links_context(&server(), GUID, Ok(page), Some(REFUSED.into())));
         assert!(html.contains(REFUSED));
         assert!(html.contains("OU=Sales,DC=example,DC=com"));
+    }
+
+    #[test]
+    fn a_link_on_a_site_is_shown_but_cannot_be_removed() {
+        let dn = "CN=Paris,CN=Sites,CN=Configuration,DC=example,DC=com";
+        let page = GpoLinks {
+            name: "Desktop Policy".to_string(),
+            links: vec![GpoLink {
+                ou_dn: dn.to_string(),
+                ou_name: "Paris".to_string(),
+                site: true,
+                link_flags: 2,
+                link_status: "Enforced".to_string(),
+            }],
+            ous: Vec::new(),
+        };
+        let html = render("gpo_links.html", &gpo_links_context(&server(), GUID, Ok(page), None));
+        assert!(html.contains("Paris") && html.contains(">Site<") && html.contains("Enforced"));
+        assert!(html.contains("Use GPMC or samba-tool"));
+        assert!(!html.contains(&format!("data-dn=\"{dn}\"")), "no button to remove it");
     }
 
     #[test]

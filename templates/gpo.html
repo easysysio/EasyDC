@@ -70,7 +70,7 @@
                     <td class="text-end">
                         <div class="btn-group btn-group-sm row-actions row-actions-wide">
                             <a href="/servers/{{ server.id }}/gpo/{{ gpo.guid_url }}/links"
-                                class="btn btn-outline-secondary btn-sm" title="Manage OU links" aria-label="OU links of {{ gpo.display_name }}">
+                                class="btn btn-outline-secondary btn-sm" title="Links" aria-label="Links of {{ gpo.display_name }}">
                                 <i class="bi bi-link-45deg"></i>
                             </a>
                             <button type="button" class="btn btn-outline-secondary btn-sm js-open-row" title="Open details" aria-label="Open details for {{ gpo.display_name }}" data-needs="">
@@ -108,7 +108,7 @@
     </div>
     <div class="panel-status status-badges js-panel-status"></div>
     <div class="panel-actions">
-        <a class="btn btn-outline-secondary btn-sm js-panel-links"><i class="bi bi-link-45deg me-1" aria-hidden="true"></i>OU links</a>
+        <a class="btn btn-outline-secondary btn-sm js-panel-links"><i class="bi bi-link-45deg me-1" aria-hidden="true"></i>Links</a>
         <span class="ms-auto" data-needs="gpos">
             <button type="button" class="btn btn-outline-danger btn-sm js-panel-delete" data-bs-toggle="modal" data-bs-target="#deleteGpoModal"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
         </span>
@@ -182,7 +182,7 @@
             </div>
             <div class="modal-body">
                 <p>Delete <strong data-fill="name"></strong>?</p>
-                <p class="text-muted small mb-0">This deletes the GPO and its settings in SYSVOL on the PDC emulator, and cannot be undone. A GPO still linked to an OU is refused.</p>
+                <p class="text-muted small mb-0">This deletes the GPO and its settings in SYSVOL on the PDC emulator, and cannot be undone. A GPO still linked to the domain, an OU or a site is refused.</p>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>

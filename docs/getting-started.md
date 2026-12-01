@@ -58,7 +58,7 @@ switches to another server and stays on the same kind of page.
 | **Computers** | Computer accounts, by OU |
 | **OUs** | The OU tree, and moving objects between OUs |
 | **SPNs** | Service principal names on users and computers |
-| **Group Policy** | Group Policy Objects and their OU links |
+| **Group Policy** | Group Policy Objects and where they are linked |
 | **Password policy** | The domain's password and lockout policy, and policies for groups and users |
 | **Delegation** | Letting a group do a job in an OU, such as resetting passwords |
 | **DNS** | AD-integrated zones and records |

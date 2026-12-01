@@ -3556,6 +3556,8 @@ pub struct LdapOu {
 pub struct GpoLink {
     pub ou_dn: String,
     pub ou_name: String,
+    /// A link on a site. EasyDC shows these, but cannot change them yet.
+    pub site: bool,
     pub link_flags: u8,
     pub link_status: String,
 }
@@ -4038,24 +4040,40 @@ fn build_gp_link(links: &[(String, u8)]) -> String {
 
 // ── GPO link list ─────────────────────────────────────────────────────────────
 
+/// Every link to a GPO: on the domain, its OUs and the sites. Sites are in the
+/// configuration partition, which a search of the domain does not cover. If
+/// either search fails so does this, because a GPO with a link nobody saw
+/// could be deleted while it is in use.
 pub async fn list_gpo_links(
     ldap: &mut ldap3::Ldap,
     base_dn: &str,
     gpo_dn: &str,
 ) -> LdapResult<Vec<GpoLink>> {
-    let (entries, _) = ldap
-        .with_timeout(OP_TIMEOUT)
-        .search(base_dn, Scope::Subtree, "(gPLink=*)", vec!["name", "ou", "gPLink"])
-        .await
-        .map_err(ldap_err)?
-        .success()
-        .map_err(ldap_err)?;
+    let sites = crate::sites::sites_dn(&crate::sites::config_dn(ldap, base_dn).await);
+    let mut links = Vec::new();
+    for (base, scope, site, what) in [
+        (base_dn, Scope::Subtree, false, "the domain"),
+        (sites.as_str(), Scope::OneLevel, true, "the sites"),
+    ] {
+        let failed = |e: String| format!("EasyDC could not check {what} for links to this GPO: {e}");
+        let (entries, _) = ldap
+            .with_timeout(OP_TIMEOUT)
+            .search(base, scope, "(gPLink=*)", vec!["name", "ou", "gPLink"])
+            .await
+            .map_err(|e| failed(ldap_err(e)))?
+            .success()
+            .map_err(|e| failed(ldap_err(e)))?;
+        links.extend(links_to(entries.into_iter().map(SearchEntry::construct), gpo_dn, site));
+    }
+    Ok(links)
+}
 
+/// The links to `gpo_dn` among objects that have a gPLink.
+fn links_to(entries: impl IntoIterator<Item = SearchEntry>, gpo_dn: &str, site: bool) -> Vec<GpoLink> {
     let gpo_dn_lower = gpo_dn.to_lowercase();
     let mut result = Vec::new();
 
     for e in entries {
-        let e = SearchEntry::construct(e);
         let gp_link = attr(&e, "gPLink");
         for (dn, flags) in parse_gp_link(&gp_link) {
             if dn.to_lowercase() == gpo_dn_lower {
@@ -4072,6 +4090,7 @@ pub async fn list_gpo_links(
                 result.push(GpoLink {
                     ou_dn: e.dn.clone(),
                     ou_name,
+                    site,
                     link_flags: flags,
                     link_status,
                 });
@@ -4080,7 +4099,7 @@ pub async fn list_gpo_links(
         }
     }
 
-    Ok(result)
+    result
 }
 
 // ── link / unlink GPO ─────────────────────────────────────────────────────────
@@ -6562,5 +6581,37 @@ mod powerful_tests {
         assert_eq!(p.by_sid(Some(&format!("{D}-1001")), "516"), Some("is in Domain Controllers".into()));
         assert_eq!(p.by_sid(Some(&format!("{D}-1105")), "513"), None, "Domain Users");
         assert_eq!(p.by_sid(None, ""), None);
+    }
+}
+
+#[cfg(test)]
+mod gpo_link_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const GPO: &str = "CN={43BBA07E-2E3B-4D2A-A627-6968DC431DD8},CN=Policies,CN=System,DC=example,DC=test";
+
+    fn linked(dn: &str, name: &str, gp_link: &str) -> SearchEntry {
+        let attrs = [("name", name), ("gPLink", gp_link)].map(|(k, v)| (k.to_string(), vec![v.to_string()]));
+        SearchEntry { dn: dn.into(), attrs: HashMap::from(attrs), bin_attrs: HashMap::new() }
+    }
+
+    #[test]
+    fn links_on_deep_ous_and_on_sites_are_found() {
+        // As Windows writes it: "cn=" in small letters, next to another GPO.
+        let link = format!("[LDAP://CN={{OTHER}},DC=example,DC=test;0][LDAP://{};2]", GPO.replace("CN=", "cn="));
+        let ou = links_to([linked("OU=C,OU=B,OU=A,DC=example,DC=test", "C", &link)], GPO, false);
+        assert_eq!((ou.len(), ou[0].site, ou[0].link_status.as_str()), (1, false, "Enforced"));
+
+        let site = links_to([linked("CN=Paris,CN=Sites,CN=Configuration,DC=example,DC=test", "Paris", &link)], GPO, true);
+        assert_eq!((site.len(), site[0].site, site[0].ou_name.as_str()), (1, true, "Paris"));
+    }
+
+    #[test]
+    fn a_disabled_link_is_still_a_link_and_other_gpos_are_not() {
+        let off = format!("[LDAP://{GPO};1]");
+        assert_eq!(links_to([linked("OU=A,DC=example,DC=test", "A", &off)], GPO, false)[0].link_status, "Disabled");
+        let other = "[LDAP://CN={OTHER},CN=Policies,CN=System,DC=example,DC=test;0]";
+        assert!(links_to([linked("OU=A,DC=example,DC=test", "A", other)], GPO, false).is_empty());
     }
 }

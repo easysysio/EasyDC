@@ -255,7 +255,7 @@ async fn fill_folder(t: &mut OnPdc, gpo_dn: &str, folder: &str) -> LdapResult<()
     }
     let ini = format!("{folder}/GPT.INI");
     t.share.client.write_file(&t.share.tree, &ini, GPT_INI).await.map_err(|e| format!("{ini}: {e}"))?;
-    // `samba-tool ntacl sysvolcheck` wants the same entries on everything inside.
+    // A complete set on everything inside, as `samba-tool ntacl sysvolreset` leaves it.
     for path in [format!("{folder}/Machine"), format!("{folder}/User"), ini] {
         t.share.set_descriptor(&path, &wanted).await?;
     }
@@ -317,15 +317,28 @@ fn deletable(guid: &str) -> LdapResult<String> {
     Ok(guid)
 }
 
+/// Why a GPO with these links may not be deleted.
+fn still_linked(links: &[ldap::GpoLink]) -> Option<String> {
+    if links.is_empty() {
+        return None;
+    }
+    let places: Vec<String> =
+        links.iter().map(|l| if l.site { format!("the site {}", l.ou_name) } else { l.ou_name.clone() }).collect();
+    let mut why = format!("The GPO was not deleted: it is still linked to {}. Unlink it first.", places.join(", "));
+    if links.iter().any(|l| l.site) {
+        why.push_str(" EasyDC cannot remove a link on a site yet: use GPMC, or samba-tool gpo dellink on a DC.");
+    }
+    Some(why)
+}
+
 /// Delete a GPO and its folder. The object goes first: a folder left behind
 /// does no harm, while an object whose folder is gone fails on every client.
 pub async fn delete_gpo(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> LdapResult<()> {
     let guid = deletable(guid)?;
     let gpo_dn = format!("CN={{{guid}}},CN=Policies,CN=System,{base_dn}");
-    let links = ldap::list_gpo_links(conn, base_dn, &gpo_dn).await?;
-    if !links.is_empty() {
-        let names: Vec<&str> = links.iter().map(|l| l.ou_name.as_str()).collect();
-        return Err(format!("The GPO was not deleted: it is still linked to {}. Unlink it first.", names.join(", ")));
+    let links = ldap::list_gpo_links(conn, base_dn, &gpo_dn).await.map_err(|e| format!("The GPO was not deleted. {e}"))?;
+    if let Some(why) = still_linked(&links) {
+        return Err(why);
     }
     match open_pdc(server, conn, base_dn).await {
         Ok(mut t) => {
@@ -392,6 +405,23 @@ mod tests {
         assert!(deletable("6AC1786C-016F-11D2-945F-00C04FB984F9").is_err());
         assert!(deletable("../../easydc").is_err());
         assert_eq!(deletable("43bba07e-2e3b-4d2a-a627-6968dc431dd8").unwrap(), "43BBA07E-2E3B-4D2A-A627-6968DC431DD8");
+    }
+
+    #[test]
+    fn a_gpo_linked_to_an_ou_or_a_site_is_not_deleted() {
+        let link = |name: &str, site: bool, link_flags: u8| ldap::GpoLink {
+            ou_dn: String::new(),
+            ou_name: name.into(),
+            site,
+            link_flags,
+            link_status: String::new(),
+        };
+        assert_eq!(still_linked(&[]), None);
+        let ou = still_linked(&[link("Sales", false, 0)]).unwrap();
+        assert!(ou.contains("still linked to Sales.") && !ou.contains("dellink"), "{ou}");
+        let both = still_linked(&[link("Sales", false, 0), link("Paris", true, 0)]).unwrap();
+        assert!(both.contains("Sales, the site Paris.") && both.contains("samba-tool gpo dellink"), "{both}");
+        assert!(still_linked(&[link("Paris", true, 1)]).is_some(), "a disabled link counts too");
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub const SD_FLAGS_DACL: [u8; 5] = [0x30, 0x03, 0x02, 0x01, 0x04];
 /// BER for SEQUENCE { INTEGER 7 } — owner, group and DACL.
 pub const SD_FLAGS_OWNER_GROUP_DACL: [u8; 5] = [0x30, 0x03, 0x02, 0x01, 0x07];
 
+const ACCESS_ALLOWED_ACE: u8 = 0x00;
+const ACCESS_DENIED_ACE: u8 = 0x01;
 const ACCESS_ALLOWED_OBJECT_ACE: u8 = 0x05;
 const ACCESS_DENIED_OBJECT_ACE: u8 = 0x06;
 const INHERITED_ACE: u8 = 0x10;
@@ -349,16 +351,17 @@ impl Descriptor {
         before - self.dacl.len()
     }
 
-    /// The same permissions for a GPO's folder in SYSVOL, in the form
-    /// `samba-tool ntacl sysvolcheck` expects. Allow entries are kept, object
-    /// ones too, and deny entries and Pre-Windows 2000 are left out. Each
+    /// The same permissions for a GPO's folder in SYSVOL, as Samba 4.23 sets
+    /// them. Plain allow and deny entries are kept, in the same order. Object
+    /// entries, such as "Apply group policy", mean nothing on a file, so they
+    /// are left out (Samba bug 14927), and so is Pre-Windows 2000. Each
     /// directory right is mapped to the file rights it stands for, and every
     /// entry is inherited by what the folder holds.
     pub fn for_gpo_folder(&self) -> Descriptor {
         let dacl = self
             .dacl
             .iter()
-            .filter(|a| a.kind() == 0x00 || a.kind() == ACCESS_ALLOWED_OBJECT_ACE)
+            .filter(|a| matches!(a.kind(), ACCESS_ALLOWED_ACE | ACCESS_DENIED_ACE))
             .filter_map(|a| {
                 let trustee = a.trustee()?;
                 if trustee.starts_with(&PRE_WINDOWS_2000) {
@@ -531,12 +534,13 @@ mod tests {
         ]);
         let folder = Descriptor::parse(&raw).unwrap().for_gpo_folder();
         let e = folder.entries();
-        assert_eq!(e.len(), 4, "no deny entries, and no Pre-Windows 2000 entry");
+        assert_eq!(e.len(), 4, "no object entries, and no Pre-Windows 2000 entry");
         assert_eq!((e[0].flags, e[0].mask), (0x03, 0x001f_01ff), "full control");
         assert_eq!((e[1].flags, e[1].mask), (0x03, 0x0012_00a9), "read and list");
         assert_eq!(e[2].flags, 0x0b, "CREATOR OWNER applies only to what is inside");
-        assert_eq!((e[3].flags, e[3].mask), (0x03, 0), "the object entry stays, granting no file rights");
-        assert!(e.iter().all(|x| !x.deny));
+        assert_eq!((e[3].flags, e[3].mask), (0x03, 0x0010_0116), "a deny entry stays, for the matching file rights");
+        assert_eq!(e.iter().map(|x| x.deny).collect::<Vec<_>>(), [false, false, false, true], "in the same order");
+        assert!(folder.dacl.iter().all(|a| matches!(a.kind(), ACCESS_ALLOWED_ACE | ACCESS_DENIED_ACE)));
         assert_eq!(folder.acl_revision, ACL_REVISION);
         assert!(folder.same_access(&Descriptor::parse(&folder.to_bytes()).unwrap()));
     }
