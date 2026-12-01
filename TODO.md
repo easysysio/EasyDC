@@ -5,7 +5,21 @@ Windows admin machine, and to hear about problems before users do. Rare, risky j
 `samba-tool`. What earlier releases brought is in `CHANGELOG.md`.
 
 Samba is GPLv3 and EasyDC is MIT. Read its source (`python/samba/netcmd/`) and Microsoft's
-MS-ADTS to learn what is written, but do not copy its code.
+MS-ADTS to learn what is written, but do not copy its code. The same goes for SAMADCON
+(AGPL-3.0), where some of these ideas come from: use its docs, not its code or text.
+
+## 0.7.4: GPO folder permissions
+
+- **Stop copying directory-only permissions to a new GPO's folder.** `for_gpo_folder` in
+  `src/sd.rs` keeps object ACEs, as Samba 4.22 does. Samba 4.23 leaves them out and keeps deny
+  entries (Samba bug 14927), so do the same, and change the test that expects the old result.
+  SAMADCON reports that object ACEs stop GPO creation on a Synology Directory Server, and give
+  files added later malformed permissions on Samba 4.22. Neither was reproduced with EasyDC.
+- **Test on LAB:** create a GPO, add a file to it with GPMC, and check both sets of permissions.
+  Note the Samba version, and what `samba-tool ntacl sysvolcheck` says: 4.21 and 4.22 may
+  report the new GPO.
+- **Explain in the release notes** that existing GPOs keep their old permissions, and what
+  `sysvolcheck` may report.
 
 ## 0.7.x: after the redesign
 
@@ -17,6 +31,10 @@ MS-ADTS to learn what is written, but do not copy its code.
 - **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
 - **Check HTTPS in the Docker image.**
 - **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
+- **Five more security checks:** accounts without Kerberos pre-authentication, user accounts
+  with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
+  Everyone or Anonymous in Pre-Windows 2000 Compatible Access. Check a new Samba domain on LAB
+  first, so its defaults, such as krbtgt's own SPN, are not reported.
 
 ## 0.8.0: SYSVOL drift detection, then GPO settings
 
@@ -32,7 +50,11 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
   - each GPO's folder is there;
   - the version in `GPT.INI` matches the directory object;
   - the same files, with the same contents (SHA-256, because sync tools change timestamps);
-  - the permissions are what `samba-tool ntacl sysvolcheck` expects;
+  - the permissions, but not by `samba-tool ntacl sysvolcheck`'s rules alone: SAMADCON found
+    that it also reports normal GPOs once they are edited, because new files inherit their
+    permissions. Work out the rules from GPOs edited in GPMC;
+  - the path stored in the GPO (`gPCFileSysPath`) matches its GUID. Report one that does not,
+    and never follow it: reads, edits and deletes all use the path built from the GUID;
   - the `scripts` folder, which holds logon scripts;
   - folders in SYSVOL with no GPO in the directory.
 - **Give each GPO a clear state on each DC:** in sync, missing, older, newer, different
@@ -51,10 +73,22 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
 - **No repair yet.** EasyDC says what differs and where, and the admin's sync fixes it. Add a
   sync only if people ask, because a bad sync can damage policies on every DC.
 - **Test on LAB:** a GPO on one DC only, a changed file, an older version, wrong permissions,
-  a leftover folder, and a DC that is down.
+  a leftover folder, a DC that is down, a GPO edited in GPMC (not drift once synced), and a
+  GPO whose stored path is wrong.
+
+### Next: GPO links, and GPOs that do nothing
+
+- **Change a link:** enable or disable it, enforce it, and set the order of an OU's links.
+  Today EasyDC only shows whether a link is enabled or enforced.
+- **Block inheritance** on an OU, and show where it is on.
+- **Find GPOs that do nothing:** no active links, the half with the settings turned off, or
+  settings whose client extension is not listed. The last two need the files in SYSVOL.
 
 ### Then: edit GPO settings
 
+- **Back up the GPO before each edit**, in a format `samba-tool gpo restore` accepts, and stop
+  if the backup fails. GPO files can hold passwords (`cpassword`), so encrypt backups, let only
+  admins see or download them, and limit how many are kept.
 - **Start with about ten popular settings**, such as logon scripts, mapped drives and common
   security options.
 - **Sudo rules for Linux computers.** View, add and remove the rules `samba-gpupdate` applies
@@ -62,6 +96,16 @@ sync copies it. EasyDC should show when the DCs disagree. This part is read-only
   `NOPASSWD` rule. Test on a real Linux client joined to the domain.
 - **Write them as GPMC does:** the policy files, the version in both `GPT.INI` and the
   directory object, and the client extension lists, or clients silently ignore the change.
+- **Never leave an edit half saved.** Check first that every file and the directory object can
+  be changed. If a step still fails, undo the earlier ones, and name anything that could not be
+  undone. If the settings are saved but the version is not, clients miss the change.
+- **Handle hidden and read-only files.** GPMC hides some policy files, such as `scripts.ini`.
+  List them, and keep their attributes when saving: a normal overwrite of a hidden file can
+  fail with "access denied". Test deleting a GPO with read-only files too.
+- **Keep what EasyDC does not edit**, including item-level targeting, which decides who gets a
+  setting. Never add a `cpassword`.
+- **Test against files made by GPMC**, with every registry value type, including multi-line
+  (`REG_MULTI_SZ`).
 - **Test every setting on real Windows clients** before it ships.
 
 ## 0.8.x: SSH public keys
@@ -73,6 +117,17 @@ command for them.
 - **A report** of users with keys, flagging disabled accounts that still have them.
 - **Test a key on an account whose password has expired.** Everything else was tested on LAB
   with a real Linux client (see `docs/linux-login.md`).
+
+## 0.8.x: copy a user
+
+- **Create a user from an existing one**, such as a disabled template account. Copy its groups
+  (each can be left out), department, company, manager and account options, but nothing
+  personal, such as its phone, email, SSH keys or SPNs, and never its password.
+- **Check permissions as for any other change.** Adding the groups needs Edit on Groups, and
+  only an admin can copy membership of a powerful group, direct or nested. Check the primary
+  group too, and do not copy options that grant access, such as delegation. Do not carry over
+  *password not required* either.
+- **If a group cannot be added**, keep the new user and name the group.
 
 ## 0.9.0: self-service for domain users
 
@@ -164,6 +219,9 @@ The most common remaining reason to open ADSI Edit.
 - **Extra warning on attributes that grant access**, such as `userAccountControl`, SPNs and
   delegation. Security descriptors stay read-only here.
 - **Record every change** in the audit log, with the old and new value.
+- **Do the same for EasyDC's other edits**, such as users, groups, policies and GPO links.
+  Today the audit log has no field for them. Never record secrets, and limit the size of long
+  values. Change history (0.12.0) needs this to match changes to the audit log.
 
 ## Before 0.11.0: test what Samba allows
 
@@ -236,6 +294,13 @@ exactly when, and it misses a change that was undone in between.
 ## Maybe later
 
 - **SSO and a public API**, if users ask for them.
+- **Sign in with your own AD account, as an option.** Changes would be made with each person's
+  own rights through Kerberos, not the bind account. Look at it with Kerberos for SMB (1.0).
+  Keep today's way, which lets helpdesk staff work without rights in the domain. Scheduled
+  checks would still need a service account, and self-service its own design.
+- **Show LAPS passwords and BitLocker recovery keys**, after 0.10.x. The bind account may be
+  able to read them all, so this needs its own permission, off by default. Read one only when
+  someone asks for it, and record who viewed which, but never the password or key itself.
 - **Reset a forgotten password by email**, in self-service, with the mail settings from 0.10.0.
   It would have its own setting, off by default. Settle these first:
   - **Can people read the email?** If their mailbox uses their domain password, they may not be
