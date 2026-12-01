@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-01
+
 ### Security
 - EasyDC refuses changes sent by another site, including another port on the same host or another name in the same domain. Before, a web app there could have made changes as whoever was signed in to EasyDC in the same browser. If someone's sign-in was used, the attempt is in the audit log as `access.refused`.
 
