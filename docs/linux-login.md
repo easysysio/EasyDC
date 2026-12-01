@@ -22,18 +22,18 @@ For the keys themselves, and the one-time schema change they need, see
 ```bash
 sudo apt install realmd sssd sssd-tools sssd-ad adcli libnss-sss libpam-sss \
     samba-common-bin oddjob oddjob-mkhomedir packagekit
-sudo realm discover lab.test
-sudo realm join -U Administrator lab.test
+sudo realm discover example.com
+sudo realm join -U Administrator example.com
 ```
 
 Check that the server knows a domain user:
 
 ```bash
-id yariv
+id alice
 ```
 
 `realm join` writes `/etc/sssd/sssd.conf` with `use_fully_qualified_names = False`, so users
-sign in as `yariv` and not `yariv@lab.test`. If you turn that on, use the full name everywhere
+sign in as `alice` and not `alice@example.com`. If you turn that on, use the full name everywhere
 below.
 
 Home directories are made at first login by `pam_mkhomedir`, which `realm join` normally turns
@@ -42,7 +42,7 @@ on. If a user lands in `/` with "Could not chdir to home directory", run
 
 ## 2. Tell SSSD to read the key
 
-In `/etc/sssd/sssd.conf`, add two lines under `[domain/lab.test]`:
+In `/etc/sssd/sssd.conf`, add two lines under `[domain/example.com]`:
 
 ```ini
 ldap_user_ssh_public_key = sshPublicKey
@@ -99,13 +99,13 @@ add a key, and the private file, the one without `.pub`, never leaves the user's
 Check on the server that SSSD sees it:
 
 ```bash
-sss_ssh_authorizedkeys yariv
+sss_ssh_authorizedkeys alice
 ```
 
 It prints the key. Then sign in from the user's computer:
 
 ```bash
-ssh yariv@server
+ssh alice@server
 ```
 
 The fingerprint EasyDC shows next to the key is the same one `ssh-keygen -lf id_ed25519.pub`
@@ -138,12 +138,12 @@ A key sign-in does not get a Kerberos ticket. For network shares, the user runs 
 
 | What you see | What it means |
 |---|---|
-| `id yariv` finds nothing | The join, DNS or time is wrong. Fix this first; no key can work |
-| `sss_ssh_authorizedkeys yariv` prints nothing | Restart SSSD and run `sudo sss_cache -u yariv`. Check the `ldap_user_ssh_public_key` line. If both are right, the account SSSD uses may not be allowed to read `sshPublicKey`: *Authenticated Users* must be able to read it |
+| `id alice` finds nothing | The join, DNS or time is wrong. Fix this first; no key can work |
+| `sss_ssh_authorizedkeys alice` prints nothing | Restart SSSD and run `sudo sss_cache -u alice`. Check the `ldap_user_ssh_public_key` line. If both are right, the account SSSD uses may not be allowed to read `sshPublicKey`: *Authenticated Users* must be able to read it |
 | `Failed to reload sshd.service: Unit sshd.service not found` | On Debian and Ubuntu the service is `ssh` |
 | `Server accepts key`, then `Connection closed` | The server refused the session. Read `journalctl -u ssh`. `pam_sss ... 4 (System error)` is the GPO line in step 2 |
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
 | `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
 
 The SSSD logs are in `/var/log/sssd/`. To get more detail, set `debug_level = 6` under
-`[domain/lab.test]` and `[pam]`, restart SSSD, and try again.
+`[domain/example.com]` and `[pam]`, restart SSSD, and try again.
