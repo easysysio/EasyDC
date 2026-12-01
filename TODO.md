@@ -13,7 +13,10 @@ MS-ADTS to learn what is written, but do not copy its code.
   the screenshots and the one-line Docker install, and let real users shape what comes next.
 - **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
   file.
-- **The last inline styles.** 24 are left; move them into the stylesheet.
+- **The last inline styles.** 25 are left; move them into the stylesheet.
+- **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
+- **Check HTTPS in the Docker image.**
+- **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
 
 ## 0.8.0: SYSVOL drift detection, then GPO settings
 
@@ -88,6 +91,8 @@ command for them.
 - **Email and webhook alerts** for failed replication, expiring certificates, clock skew and
   lost FSMO roles.
 - **Alert on SYSVOL drift**, by running the 0.8.0 comparison on a schedule.
+- **Respect hidden findings.** Do not alert on a finding someone hid. One hidden until it
+  changes alerts again when it comes back.
 
 ## 0.9.x: attribute editor
 
@@ -102,17 +107,76 @@ The most common remaining reason to open ADSI Edit.
   delegation. Security descriptors stay read-only here.
 - **Record every change** in the audit log, with the old and new value.
 
-## 1.0: trust and recovery
+## Before 0.10.0: test what Samba allows
 
-- **Restore deleted objects.** First check how well Samba supports bringing a deleted object
-  back over LDAP.
+The next two releases depend on the answers, so find out on LAB before designing them:
+
+- Can a deleted object be brought back over LDAP, and what does it still have: its SID, GUID,
+  password, attributes and group memberships?
+- Can EasyDC read the replication data of attributes and group members over LDAP?
+
+## 0.10.0: backup and restore of directory objects
+
+Over LDAP, so it covers the objects but not everything a DC holds. The DC never hands out
+password hashes, and an object made again gets a new SID and GUID, so Windows treats it as a
+different account. Losing a whole DC or domain stays with `samba-tool domain backup`: link to
+it, do not try to replace it.
+
+- **Snapshots.** Keep every object and attribute: users, groups and their members, computers,
+  OUs, DNS, GPOs (with their SYSVOL files, over SMB), sites and delegations. Take them on
+  request and on a schedule, with a limit on how many are kept.
+- **Never store secrets.** Leave out by name whatever the bind account may be able to read:
+  password attributes, LAPS passwords, BitLocker recovery keys and gMSA passwords. GPO files
+  can hold passwords too (`cpassword`), so check them before saving. Encrypt stored snapshots,
+  and let only admins see or download them.
+- **Download and compare.** Download a snapshot as LDIF, and compare two snapshots, or a
+  snapshot with the directory now, to see what changed.
+- **Put back old values** on an object that still exists: a group's members, an OU's
+  delegation, a DNS record, a user's attributes. The SID is kept, so this is safe.
+- **Undo a deletion.** Bring the object back from *Deleted Objects* (about 180 days) with its
+  SID and GUID. Then fill in the attributes and memberships it lost from the latest snapshot.
+  The user may still need a new password.
+- **Make it again, as a last resort**, when the deleted object is gone. Say plainly that it
+  gets a new SID and a new password.
+- **Write safely**, with the attribute editor's schema checks.
+- **Every restore shows a preview first**, like the health check fixes. Each change is recorded
+  in the audit log, and only admins can restore.
+- **A docs page** on full DC backup with `samba-tool domain backup`.
+- **Test on LAB:** deleted users, groups and OUs, a changed group, a deleted DNS record, and
+  a GPO whose files changed.
+
+## 0.11.0: change history
+
+Builds on the snapshots. Comparing two of them shows what changed, but not who did it or
+exactly when, and it misses a change that was undone in between.
+
+- **A history page** for the domain and for each object: objects added, deleted, moved or
+  renamed, and each changed attribute with its old and new value. Filter by type, object and
+  date, and mark changes to admin groups, delegation and GPOs.
+- **Check often for changes.** Every few minutes, ask for objects whose `uSNChanged` went up
+  since the last check, including deleted ones. These numbers belong to one DC, so keep the
+  position per DC with its `invocationId`, and start again from a full snapshot if that
+  changes. A value changed and changed back between two checks is still missed, though its
+  version number may show that something happened.
+- **When, and on which DC,** from the replication data of each attribute and group member.
+  Do not rely on `whenChanged`: each DC keeps its own.
+- **Who, for changes made in EasyDC,** by matching them to its audit log. Show a name only when
+  the match is certain. Anything else is **unknown**, never a guess.
+- **Who, for changes made elsewhere, later and optional.** LDAP cannot say. Samba can log it on
+  each DC (`dsdb_json_audit`), so EasyDC would need those logs sent to it from every DC.
+- **Never store secrets**, not even their old values: the same list and encryption as the
+  snapshots. A password change shows only that it happened. Limit how long the history is kept, and who can see it.
+- **Test on LAB:** changes made with EasyDC, RSAT and `samba-tool`, on both DCs; a member added
+  and removed between two checks; a deleted object; and a DC that is down.
+
+## 1.0: trust
+
 - **Tested upgrades** from older versions.
 - **A security review.**
 - **Kerberos for SMB.** GPO creation depends on NTLM today, and more domains turn it off.
 
 ## Maybe later
 
-- **One search box** across users, groups and computers.
 - **SSO and a public API**, if users ask for them.
 
 ## Not planned
