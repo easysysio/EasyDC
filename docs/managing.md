@@ -109,12 +109,18 @@ With a key kept on the user, one place says who can sign in to your Linux server
 the keys and `sshd` asks SSSD for them, so a key added or removed here applies to every server
 that is set up this way.
 
-**Once per domain, extend the schema.** Samba has no attribute for SSH keys, so the **SSH keys**
-tab starts with a short guide: it gives you a schema file made for your domain (the standard
-OpenSSH `sshPublicKey` attribute and `ldapPublicKey` class) and the commands to apply it on the
-DC that holds the schema master role. Samba refuses schema changes unless told otherwise, and
-**a schema change cannot be undone**, so back that DC up first. The change reaches the other
-DCs by replication. Once it is there, the tab lists the user's keys.
+**Once per forest, extend the schema.** Samba has no attribute for SSH keys, so the **SSH keys**
+tab starts with a short guide: it gives you two schema files made for your forest (the standard
+OpenSSH `sshPublicKey` attribute, and the `ldapPublicKey` class that lets a user hold it) and the
+commands to apply them on the DC that holds the schema master role. Samba refuses schema changes
+unless told otherwise, and **a schema change cannot be undone**, so back that DC up first
+(a snapshot of every DC, taken together, is the way back).
+
+Apply the attribute file first and the class file second, each in a run of its own: the class
+names the attribute, which Samba only finds once it is in the schema, so one run with both is
+refused with "Unable to find attribute sshPublicKey in the schema". If a run stopped half way, the
+tab shows the attribute step as already done. The change reaches the other DCs by replication.
+Once both are there, the tab lists the user's keys.
 
 **Adding a key.** Paste the one line in the `.pub` file, such as
 `ssh-ed25519 AAAA… name@host`. EasyDC checks it before saving and says what is wrong:

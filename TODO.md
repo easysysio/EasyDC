@@ -71,7 +71,7 @@ they can do there. Samba's schema has no attribute for SSH keys, and `samba-tool
 command for them.
 
 - **A report** of users with keys, flagging disabled accounts that still have them.
-- **Test the keys on LAB.** Apply the schema file on a lab DC, then add, list and remove a key
+- **Test the keys on LAB.** Apply the two schema files on a lab DC, then add, list and remove a key
   from the user's SSH keys tab. This part is built and unit-tested, but never ran against a
   real Samba.
 - **Test on a real Linux client:** a key works, a removed key stops working, and disabled and

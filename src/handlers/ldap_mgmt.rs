@@ -2550,7 +2550,11 @@ mod users_page_tests {
         assert!(!pane[..pane.find(r#"data-needs="admin""#).unwrap()].contains("js-ssh-add"), "the add button is inside the gate");
         assert!(pane.contains(r#"autocomplete="off""#));
         // Until the schema has it, the tab says what to do, and has the file.
-        assert!(pane.contains("js-ssh-setup") && pane.contains("js-ssh-ldif"));
+        assert!(pane.contains("js-ssh-setup") && pane.contains("js-ssh-attribute-file") && pane.contains("js-ssh-class-file"));
+        // Two runs, the attribute first: one file with both is refused by Samba.
+        assert!(pane.contains("easydc-ssh-keys-1-attribute.ldif") && pane.contains("easydc-ssh-keys-2-class.ldif"));
+        assert!(pane.find("easydc-ssh-keys-1-attribute.ldif").unwrap() < pane.find("easydc-ssh-keys-2-class.ldif").unwrap());
+        assert!(pane.contains("js-ssh-attribute-done"), "a half-applied change is shown");
         assert!(pane.contains("dsdb:schema update allowed"));
         assert!(pane.contains("cannot be undone"));
         // The script asks for the keys and changes them in place.

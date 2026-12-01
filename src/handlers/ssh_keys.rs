@@ -48,8 +48,19 @@ pub async fn list(State(state): State<AppState>, Path((id, username)): Path<(i64
     let shown: Result<serde_json::Value, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
         let schema = Partitions::read(&mut conn, &base_dn).await.schema;
-        if !sshkey::ready(&mut conn, &schema).await? {
-            return Ok(json!({ "ready": false, "ldif": format!("/servers/{id}/ssh-keys/schema.ldif"), "dcs": format!("/servers/{id}/dcs") }));
+        let (attribute, class) = sshkey::present(&mut conn, &schema).await?;
+        if !(attribute && class) {
+            return Ok(json!({
+                "ready": false,
+                // Either half can be there alone, if a schema change stopped half way.
+                "has_attribute": attribute,
+                "has_class": class,
+                "ldif": {
+                    "attribute": format!("/servers/{id}/ssh-keys/schema/attribute.ldif"),
+                    "class": format!("/servers/{id}/ssh-keys/schema/class.ldif"),
+                },
+                "dcs": format!("/servers/{id}/dcs"),
+            }));
         }
         let dn = user_dn(&mut conn, &base_dn, &username).await?;
         Ok(json!({ "ready": true, "keys": sshkey::list(&mut conn, &dn).await?, "max": sshkey::MAX_KEYS }))
@@ -157,9 +168,12 @@ pub async fn remove(
     }
 }
 
-/// The schema file, with this domain's schema DN in it, for the DC that holds
-/// the schema master.
-pub async fn schema_ldif(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+/// One of the two schema files, with this forest's schema DN in it, for the DC
+/// that holds the schema master.
+pub async fn schema_ldif(State(state): State<AppState>, Path((id, file)): Path<(i64, String)>) -> Response {
+    let Some(part) = sshkey::Part::from_file(&file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Some(server) = get_server(&state, id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -171,10 +185,10 @@ pub async fn schema_ldif(State(state): State<AppState>, Path(id): Path<i64>) -> 
     match schema {
         Ok(schema) => (
             [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (header::CONTENT_DISPOSITION, "attachment; filename=\"easydc-ssh-keys-schema.ldif\""),
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", part.file_name())),
             ],
-            sshkey::schema_ldif(&schema),
+            sshkey::schema_ldif(part, &schema),
         )
             .into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("The schema file could not be made: {e}")).into_response(),

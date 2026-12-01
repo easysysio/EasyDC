@@ -27,11 +27,41 @@ const MAX_COMMENT: usize = 100;
 /// Enough for every device a person signs in from, few enough to review.
 pub const MAX_KEYS: usize = 20;
 
-/// The schema file, with the schema's own DN to be put in.
-const SCHEMA_LDIF: &str = include_str!("sshkey.ldif");
+/// The schema comes in two files, applied one after the other, each in a run
+/// of its own: the class names the attribute, which Samba only finds once the
+/// attribute is in the schema. One file with both is refused ("Unable to find
+/// attribute sshPublicKey in the schema").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Part {
+    Attribute,
+    Class,
+}
 
-pub fn schema_ldif(schema_dn: &str) -> String {
-    SCHEMA_LDIF.replace("${SCHEMADN}", schema_dn)
+impl Part {
+    /// By the name the page links to.
+    pub fn from_file(name: &str) -> Option<Part> {
+        match name {
+            "attribute.ldif" => Some(Part::Attribute),
+            "class.ldif" => Some(Part::Class),
+            _ => None,
+        }
+    }
+
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Part::Attribute => "easydc-ssh-keys-1-attribute.ldif",
+            Part::Class => "easydc-ssh-keys-2-class.ldif",
+        }
+    }
+}
+
+/// One of the schema files, with the schema's own DN to be put in.
+pub fn schema_ldif(part: Part, schema_dn: &str) -> String {
+    let file = match part {
+        Part::Attribute => include_str!("sshkey-attribute.ldif"),
+        Part::Class => include_str!("sshkey-class.ldif"),
+    };
+    file.replace("${SCHEMADN}", schema_dn)
 }
 
 /// One key on a user, as the page shows it.
@@ -235,17 +265,20 @@ fn stored(raw: Vec<u8>) -> Stored {
 
 // ── the directory ────────────────────────────────────────────────────────────
 
-/// Whether the schema has the attribute and the class.
+/// Which of the two the schema has: (the attribute, the class). One without
+/// the other is what a schema change stopped half way leaves.
+pub async fn present(conn: &mut ldap3::Ldap, schema_dn: &str) -> LdapResult<(bool, bool)> {
+    let attribute = format!("(&(objectClass=attributeSchema)(lDAPDisplayName={ATTR}))");
+    let class = format!("(&(objectClass=classSchema)(lDAPDisplayName={CLASS}))");
+    let attribute = !search(conn, schema_dn, Scope::OneLevel, &attribute, vec!["1.1"]).await?.is_empty();
+    let class = !search(conn, schema_dn, Scope::OneLevel, &class, vec!["1.1"]).await?.is_empty();
+    Ok((attribute, class))
+}
+
+/// Whether the schema has both, so that keys can be kept.
 pub async fn ready(conn: &mut ldap3::Ldap, schema_dn: &str) -> LdapResult<bool> {
-    for filter in [
-        format!("(&(objectClass=attributeSchema)(lDAPDisplayName={ATTR}))"),
-        format!("(&(objectClass=classSchema)(lDAPDisplayName={CLASS}))"),
-    ] {
-        if search(conn, schema_dn, Scope::OneLevel, &filter, vec!["1.1"]).await?.is_empty() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let (attribute, class) = present(conn, schema_dn).await?;
+    Ok(attribute && class)
 }
 
 fn values(entry: &SearchEntry) -> Vec<Vec<u8>> {
@@ -450,15 +483,33 @@ mod tests {
         }
     }
 
+    const SCHEMA: &str = "CN=Schema,CN=Configuration,DC=lab,DC=test";
+
     #[test]
-    fn the_schema_file_names_the_domains_schema() {
-        let ldif = schema_ldif("CN=Schema,CN=Configuration,DC=lab,DC=test");
-        assert!(!ldif.contains("${"), "every place filled");
-        assert!(ldif.contains("dn: CN=sshPublicKey,CN=Schema,CN=Configuration,DC=lab,DC=test"));
-        assert!(ldif.contains("dn: CN=ldapPublicKey,CN=Schema,CN=Configuration,DC=lab,DC=test"));
-        assert!(ldif.contains("objectCategory: CN=Class-Schema,CN=Schema,CN=Configuration,DC=lab,DC=test"));
+    fn the_schema_comes_as_two_files_each_naming_the_domains_schema() {
+        let attribute = schema_ldif(Part::Attribute, SCHEMA);
+        let class = schema_ldif(Part::Class, SCHEMA);
+        for ldif in [&attribute, &class] {
+            assert!(!ldif.contains("${"), "every place filled");
+            assert!(ldif.contains("changetype: add"));
+            assert_eq!(ldif.matches("\ndn: ").count() + usize::from(ldif.starts_with("dn: ")), 1, "one entry in each file");
+        }
+        assert!(attribute.contains("dn: CN=sshPublicKey,CN=Schema,CN=Configuration,DC=lab,DC=test"));
+        assert!(attribute.contains("objectCategory: CN=Attribute-Schema,CN=Schema,CN=Configuration,DC=lab,DC=test"));
+        assert!(class.contains("dn: CN=ldapPublicKey,CN=Schema,CN=Configuration,DC=lab,DC=test"));
+        assert!(class.contains("objectCategory: CN=Class-Schema,CN=Schema,CN=Configuration,DC=lab,DC=test"));
+        // The class is what names the attribute, so it cannot go in the same run.
+        assert!(class.contains("mayContain: sshPublicKey") && !attribute.contains("ldapPublicKey,"));
         // A may-contain, not a must-contain, so a user can have the class with no key.
-        assert!(ldif.contains("mayContain: sshPublicKey") && !ldif.contains("mustContain"));
-        assert!(ldif.contains("changetype: add"));
+        assert!(!class.contains("mustContain"));
+    }
+
+    #[test]
+    fn the_files_are_asked_for_by_name() {
+        assert_eq!(Part::from_file("attribute.ldif"), Some(Part::Attribute));
+        assert_eq!(Part::from_file("class.ldif"), Some(Part::Class));
+        assert_eq!(Part::from_file("../../etc/passwd"), None);
+        assert_ne!(Part::Attribute.file_name(), Part::Class.file_name());
+        assert!(Part::Attribute.file_name() < Part::Class.file_name(), "they sort in the order to apply them");
     }
 }

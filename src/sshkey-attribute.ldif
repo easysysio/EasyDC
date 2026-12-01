@@ -1,0 +1,25 @@
+# The OpenSSH "LPK" schema for Samba AD, part 1 of 2, the attribute. SSSD reads the attribute.
+#
+# Samba refuses schema changes unless "dsdb:schema update allowed" is set, and a
+# schema change cannot be undone. Back up the schema master first.
+# Apply this file first, in a run of its own; then the class file.
+#
+#   systemctl stop samba-ad-dc        (the unit is "samba" on RHEL)
+#   ldbmodify -H /var/lib/samba/private/sam.ldb THIS-FILE --option="dsdb:schema update allowed"=true
+#   systemctl start samba-ad-dc
+
+dn: CN=sshPublicKey,${SCHEMADN}
+changetype: add
+objectClass: top
+objectClass: attributeSchema
+attributeID: 1.3.6.1.4.1.24552.500.1.1.1.13
+cn: sshPublicKey
+name: sshPublicKey
+lDAPDisplayName: sshPublicKey
+description: OpenSSH public key
+attributeSyntax: 2.5.5.10
+oMSyntax: 4
+isSingleValued: FALSE
+objectCategory: CN=Attribute-Schema,${SCHEMADN}
+searchFlags: 8
+schemaIDGUID:: cjDAZyEXzU+/akI0EGDW+g==

@@ -440,11 +440,16 @@
                     <div class="js-ssh-setup d-none">
                         <p class="small">SSSD reads a user's SSH keys from an attribute on the user. This domain's schema does not have it yet. Add it once, on the DC that holds the <a href="#" class="js-ssh-dcs">schema master</a> role.</p>
                         <p class="small text-danger-emphasis"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>A schema change cannot be undone. Back that DC up first.</p>
-                        <a class="btn btn-outline-secondary btn-sm mb-3 js-ssh-ldif" href="#"><i class="bi bi-download me-1" aria-hidden="true"></i>Download the schema file</a>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <a class="btn btn-outline-secondary btn-sm js-ssh-attribute-file" href="#"><i class="bi bi-download me-1" aria-hidden="true"></i>1. The attribute file</a>
+                            <a class="btn btn-outline-secondary btn-sm js-ssh-class-file" href="#"><i class="bi bi-download me-1" aria-hidden="true"></i>2. The class file</a>
+                        </div>
                         <ol class="small ps-3 mb-0">
                             <li class="mb-2">Back up the DC, or snapshot its virtual machine. For example: <code class="user-select-all">samba-tool domain backup offline --targetdir=/root/backup</code></li>
-                            <li class="mb-2">Copy the file to that DC, and stop Samba there: <code class="user-select-all">systemctl stop samba-ad-dc</code> (the unit is <code>samba</code> on RHEL).</li>
-                            <li class="mb-2">Apply it: <code class="user-select-all d-block text-break">ldbmodify -H /var/lib/samba/private/sam.ldb easydc-ssh-keys-schema.ldif --option="dsdb:schema update allowed"=true</code></li>
+                            <li class="mb-2">Copy both files to that DC, and stop Samba there: <code class="user-select-all">systemctl stop samba-ad-dc</code> (the unit is <code>samba</code> on RHEL).</li>
+                            <li class="mb-2 js-ssh-attribute-step">Apply the attribute file: <code class="user-select-all d-block text-break">ldbmodify -H /var/lib/samba/private/sam.ldb easydc-ssh-keys-1-attribute.ldif --option="dsdb:schema update allowed"=true</code>
+                                <span class="d-block text-success-emphasis js-ssh-attribute-done d-none"><i class="bi bi-check-circle me-1" aria-hidden="true"></i>Already in the schema: skip this step.</span></li>
+                            <li class="mb-2">Then, as a second run, the class file. It names the attribute, so it cannot go in the same run: <code class="user-select-all d-block text-break">ldbmodify -H /var/lib/samba/private/sam.ldb easydc-ssh-keys-2-class.ldif --option="dsdb:schema update allowed"=true</code></li>
                             <li class="mb-2">Start Samba again: <code class="user-select-all">systemctl start samba-ad-dc</code>. The other DCs get the change by replication; restart Samba on one that still does not offer SSH keys.</li>
                             <li>Reload this page.</li>
                         </ol>
@@ -947,7 +952,11 @@ EasyTable.ready(function () {
         if (a.error) return say(a.error);
         mark(a.ready);
         if (!a.ready) {
-            q('.js-ssh-ldif').href = a.ldif;
+            q('.js-ssh-attribute-file').href = a.ldif.attribute;
+            q('.js-ssh-class-file').href = a.ldif.class;
+            // A change stopped half way may have left the attribute in.
+            q('.js-ssh-attribute-done').classList.toggle('d-none', !a.has_attribute);
+            q('.js-ssh-attribute-step').classList.toggle('text-muted', a.has_attribute);
             q('.js-ssh-dcs').href = a.dcs;
             return show(true);
         }
