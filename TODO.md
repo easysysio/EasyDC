@@ -11,6 +11,8 @@ SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and 
 
 ## 0.7.5: the bind password, five security checks, and the old password
 
+Ready to release.
+
 - **Ask for the bind password again** when a server's address changes, or when its edit would
   stop checking or encrypting the connection: **Skip TLS verification** turned on, or an
   `ldap://` address. Today an EasyDC admin can point a server at another host and keep the
