@@ -18,6 +18,13 @@
 </div>
 {% endif %}
 
+{% if refused %}
+<div class="alert alert-warning alert-dismissible">
+    <i class="bi bi-exclamation-triangle me-1"></i> {{ refused }} was not saved. A new LDAP URL, or turning on <strong>Skip TLS verification</strong>, needs the bind password typed again: EasyDC sends the saved password only where it went before.
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+</div>
+{% endif %}
+
 {% if servers | length == 0 %}
 <div class="text-center py-5 text-muted">
     <i class="bi bi-hdd-network fs-1"></i>
@@ -126,7 +133,8 @@
                 <h5 class="modal-title"><i class="bi bi-pencil me-1"></i> Edit Server</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form method="post" action="/servers/{{ server.id }}/edit">
+            <form method="post" action="/servers/{{ server.id }}/edit" class="js-server-edit"
+                data-url="{{ server.ldap_url }}" data-skip-tls="{% if server.skip_tls %}on{% endif %}">
                 <div class="modal-body">
                     <div class="mb-3">
                         <label class="form-label">Server Name</label>
@@ -143,7 +151,8 @@
                     <div class="mb-3">
                         <label class="form-label">Bind Password</label>
                         <input type="password" name="bind_password" class="form-control"
-                            placeholder="Leave blank to keep current">
+                            placeholder="Leave blank to keep current" aria-describedby="bindPasswordHelp{{ server.id }}">
+                        <div class="form-text" id="bindPasswordHelp{{ server.id }}">Needed again if you change the LDAP URL or turn on Skip TLS verification.</div>
                     </div>
                     <div class="form-check">
                         <input type="checkbox" name="skip_tls" class="form-check-input"
@@ -183,5 +192,21 @@
     </div>
 </div>
 {% endfor %}
+
+<script>
+// A new address, or a certificate no longer checked: the saved password is not
+// sent there, so the dialog asks for it before the server refuses the save.
+document.querySelectorAll('.js-server-edit').forEach(function (form) {
+    const url = form.elements.ldap_url, skip = form.elements.skip_tls, password = form.elements.bind_password;
+    function update() {
+        const moved = url.value.trim().toLowerCase() !== form.dataset.url.trim().toLowerCase();
+        password.required = moved || (skip.checked && !form.dataset.skipTls);
+        password.placeholder = password.required ? 'Type the bind password again' : 'Leave blank to keep current';
+    }
+    url.addEventListener('input', update);
+    skip.addEventListener('change', update);
+    form.addEventListener('reset', function () { setTimeout(update); });
+});
+</script>
 
 {% endblock %}

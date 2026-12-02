@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- Changing a server's LDAP URL, or turning on **Skip TLS verification**, now needs the bind password typed again. Before, an EasyDC admin could point a server at another host and keep the stored password, and EasyDC would send it there when it signed in. Someone who took over an admin's session could have used this to get the domain account's password. A refused edit is in the audit log as a failed `server.update`, and changing only the name or the Bind DN still keeps the stored password.
+
 ## [0.7.4] - 2026-12-01
 
 ### Fixed

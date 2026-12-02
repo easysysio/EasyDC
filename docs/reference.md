@@ -41,7 +41,8 @@ few minutes; the audit log records it as failed, with the reason.
 ## Security notes
 
 - **Bind passwords** for the servers you add are stored in the EasyDC database. Restrict
-  the file to the service user.
+  the file to the service user. A stored password is never sent to a new address: changing a
+  server's LDAP URL, or turning on Skip TLS verification, needs the password typed again.
 - **Admin passwords** are stored as bcrypt hashes. Sessions use an `HttpOnly`,
   `SameSite=Strict` cookie, marked `Secure` when the proxy reports HTTPS.
 - **Changes must come from EasyDC's own pages.** EasyDC checks the browser's `Sec-Fetch-Site`

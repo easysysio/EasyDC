@@ -106,6 +106,9 @@ fn page_links(page: i64, pages: i64) -> Vec<i64> {
 pub struct DashboardView {
     #[serde(default)]
     pub check: String,
+    /// A server whose edit was refused because it needed the bind password.
+    #[serde(default)]
+    pub password: String,
 }
 
 pub async fn dashboard(State(state): State<AppState>, Query(view): Query<DashboardView>) -> impl IntoResponse {
@@ -118,7 +121,12 @@ pub async fn dashboard(State(state): State<AppState>, Query(view): Query<Dashboa
         Some(server) => Some((server.name.clone(), crate::ldap::open_new(server).await.map(|(_, base_dn)| base_dn))),
         None => None,
     };
-    Html(crate::access::render(&state.tera, "dashboard.html", &dashboard_context(&servers, checked)))
+    let refused = view.password.parse::<i64>().ok().and_then(|id| servers.iter().find(|s| s.id == id));
+    let mut ctx = dashboard_context(&servers, checked);
+    if let Some(server) = refused {
+        ctx.insert("refused", &server.name);
+    }
+    Html(crate::access::render(&state.tera, "dashboard.html", &ctx))
 }
 
 fn dashboard_context(servers: &[Server], checked: Option<(String, Result<String, String>)>) -> Context {
@@ -415,15 +423,42 @@ pub struct UpdateServerForm {
     pub skip_tls: Option<String>,
 }
 
-pub async fn update_server(
-    State(state): State<AppState>,
-    CurrentUser(actor): CurrentUser,
-    Path(id): Path<i64>,
-    Form(form): Form<UpdateServerForm>,
-) -> impl IntoResponse {
+/// Why an edit has to bring the bind password again, if it does. The saved
+/// password goes only where it went before, and no less safely: otherwise an
+/// EasyDC admin, or whoever has their session, could point a server at a host
+/// of their own and have EasyDC send it the domain's password.
+fn password_needed(old: &Server, ldap_url: &str, skip_tls: bool) -> Option<&'static str> {
+    if !old.ldap_url.trim().eq_ignore_ascii_case(ldap_url.trim()) {
+        Some("The LDAP URL changed, so the bind password has to be typed again.")
+    } else if skip_tls && !old.skip_tls {
+        Some("Skip TLS verification was turned on, so the bind password has to be typed again.")
+    } else {
+        None
+    }
+}
+
+enum Edited {
+    Saved,
+    NeedsPassword,
+    Failed,
+}
+
+async fn edit_server(pool: &sqlx::SqlitePool, actor: &str, id: i64, form: &UpdateServerForm) -> Edited {
     let skip_tls = form.skip_tls.is_some();
+    let old = match sqlx::query_as::<_, Server>("SELECT * FROM servers WHERE id = ?").bind(id).fetch_optional(pool).await {
+        Ok(Some(old)) => old,
+        Ok(None) => return Edited::Failed,
+        Err(e) => {
+            db::log_action(pool, actor, "server.update", &form.name, Some(id), &Err(e.to_string())).await;
+            return Edited::Failed;
+        }
+    };
 
     let res = if form.bind_password.is_empty() {
+        if let Some(why) = password_needed(&old, &form.ldap_url, skip_tls) {
+            db::log_action(pool, actor, "server.update", &form.name, Some(id), &Err(why.to_string())).await;
+            return Edited::NeedsPassword;
+        }
         sqlx::query(
             "UPDATE servers SET name=?, ldap_url=?, bind_dn=?, skip_tls=? WHERE id=?",
         )
@@ -432,7 +467,7 @@ pub async fn update_server(
         .bind(&form.bind_dn)
         .bind(skip_tls)
         .bind(id)
-        .execute(&state.db)
+        .execute(pool)
         .await
     } else {
         sqlx::query(
@@ -444,15 +479,27 @@ pub async fn update_server(
         .bind(&form.bind_password)
         .bind(skip_tls)
         .bind(id)
-        .execute(&state.db)
+        .execute(pool)
         .await
     };
 
-    let changed = res.as_ref().ok().map(|_| id);
+    let ok = res.is_ok();
     let result = res.map(|_| ()).map_err(|e| e.to_string());
-    db::log_action(&state.db, &actor, "server.update", &form.name, Some(id), &result).await;
+    db::log_action(pool, actor, "server.update", &form.name, Some(id), &result).await;
+    if ok { Edited::Saved } else { Edited::Failed }
+}
 
-    saved(changed)
+pub async fn update_server(
+    State(state): State<AppState>,
+    CurrentUser(actor): CurrentUser,
+    Path(id): Path<i64>,
+    Form(form): Form<UpdateServerForm>,
+) -> impl IntoResponse {
+    match edit_server(&state.db, &actor, id, &form).await {
+        Edited::Saved => saved(Some(id)),
+        Edited::NeedsPassword => Redirect::to(&format!("/?password={id}")),
+        Edited::Failed => saved(None),
+    }
 }
 
 pub async fn delete_server(
@@ -512,11 +559,117 @@ mod dashboard_tests {
     }
 
     #[test]
+    fn a_refused_edit_says_why() {
+        let servers = [server(1, "ldaps://dc1.lab.test", false)];
+        let mut ctx = dashboard_context(&servers, None);
+        ctx.insert("refused", "DC1");
+        let html = super::audit_page_tests::tera().render("dashboard.html", &ctx).unwrap();
+        assert!(html.contains("DC1 was not saved."), "{html}");
+        assert!(html.contains(r#"data-url="ldaps:&#x2F;&#x2F;dc1.lab.test""#), "the dialog knows the saved address");
+        assert!(!render(None).contains("was not saved"));
+    }
+
+    #[test]
     fn each_card_says_how_the_connection_is_protected() {
         let html = render(None);
         assert_eq!(html.matches(">Certificate checked<").count(), 1);
         assert_eq!(html.matches(">Certificate not checked<").count(), 1);
         assert_eq!(html.matches(">Not encrypted<").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::{edit_server, password_needed, Edited, UpdateServerForm};
+    use crate::models::Server;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::SqlitePool;
+    use std::str::FromStr;
+
+    async fn pool() -> SqlitePool {
+        let path = std::env::temp_dir().join(format!("easydc-test-{}.db", uuid::Uuid::new_v4()));
+        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display())).unwrap().create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        crate::db::init_tables(&pool).await.unwrap();
+        sqlx::query("INSERT INTO servers (name, ldap_url, bind_dn, bind_password, skip_tls) VALUES ('LAB', 'ldaps://dc1.lab.test', 'CN=Administrator,CN=Users,DC=lab,DC=test', 'saved-secret', 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn form(url: &str, password: &str, skip_tls: bool) -> UpdateServerForm {
+        UpdateServerForm {
+            name: "LAB DC".into(),
+            ldap_url: url.into(),
+            bind_dn: "CN=Administrator,CN=Users,DC=lab,DC=test".into(),
+            bind_password: password.into(),
+            skip_tls: skip_tls.then(|| "on".into()),
+        }
+    }
+
+    async fn stored(pool: &SqlitePool) -> Server {
+        sqlx::query_as("SELECT * FROM servers WHERE id = 1").fetch_one(pool).await.unwrap()
+    }
+
+    async fn last_audit(pool: &SqlitePool) -> (String, Option<String>) {
+        sqlx::query_as("SELECT result, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetch_one(pool).await.unwrap()
+    }
+
+    #[test]
+    fn only_a_new_address_or_a_weaker_check_needs_the_password() {
+        let old = Server {
+            id: 1,
+            name: "LAB".into(),
+            ldap_url: "ldaps://dc1.lab.test".into(),
+            bind_dn: "CN=Administrator,CN=Users,DC=lab,DC=test".into(),
+            bind_password: "saved-secret".into(),
+            skip_tls: false,
+        };
+        assert_eq!(password_needed(&old, "ldaps://dc1.lab.test", false), None);
+        assert_eq!(password_needed(&old, " LDAPS://DC1.lab.test ", false), None, "the same address, written differently");
+        assert!(password_needed(&old, "ldaps://evil.example", false).is_some());
+        assert!(password_needed(&old, "ldap://dc1.lab.test", false).is_some(), "down to ldap://");
+        assert!(password_needed(&old, "ldaps://dc1.lab.test:6360", false).is_some());
+        assert!(password_needed(&old, "ldaps://dc1.lab.test", true).is_some(), "skip TLS turned on");
+        let skipping = Server { skip_tls: true, ..old };
+        assert_eq!(password_needed(&skipping, "ldaps://dc1.lab.test", true), None, "already on");
+        assert_eq!(password_needed(&skipping, "ldaps://dc1.lab.test", false), None, "turned off is safer");
+    }
+
+    #[tokio::test]
+    async fn a_new_address_without_the_password_is_refused_and_logged() {
+        let pool = pool().await;
+        assert!(matches!(edit_server(&pool, "alice", 1, &form("ldaps://evil.example", "", false)).await, Edited::NeedsPassword));
+        let s = stored(&pool).await;
+        assert_eq!((s.name.as_str(), s.ldap_url.as_str()), ("LAB", "ldaps://dc1.lab.test"), "nothing saved");
+        assert_eq!(last_audit(&pool).await, ("failure".into(), Some("The LDAP URL changed, so the bind password has to be typed again.".into())));
+
+        assert!(matches!(edit_server(&pool, "alice", 1, &form("ldaps://dc1.lab.test", "", true)).await, Edited::NeedsPassword));
+        assert!(!stored(&pool).await.skip_tls);
+    }
+
+    #[tokio::test]
+    async fn a_new_address_with_the_password_saves_that_password() {
+        let pool = pool().await;
+        assert!(matches!(edit_server(&pool, "alice", 1, &form("ldaps://dc2.lab.test", "typed-again", false)).await, Edited::Saved));
+        let s = stored(&pool).await;
+        assert_eq!((s.ldap_url.as_str(), s.bind_password.as_str()), ("ldaps://dc2.lab.test", "typed-again"));
+        assert_eq!(last_audit(&pool).await.0, "success");
+    }
+
+    #[tokio::test]
+    async fn a_new_name_keeps_the_saved_password() {
+        let pool = pool().await;
+        assert!(matches!(edit_server(&pool, "alice", 1, &form("ldaps://dc1.lab.test", "", false)).await, Edited::Saved));
+        let s = stored(&pool).await;
+        assert_eq!((s.name.as_str(), s.bind_password.as_str()), ("LAB DC", "saved-secret"));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_gone_is_not_saved() {
+        let pool = pool().await;
+        assert!(matches!(edit_server(&pool, "alice", 9, &form("ldaps://dc1.lab.test", "", false)).await, Edited::Failed));
     }
 }
 

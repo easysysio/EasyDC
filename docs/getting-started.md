@@ -42,7 +42,8 @@ The bind account needs read/write access to the parts of the directory you want 
 in practice a member of **Domain Admins** for full use.
 
 To change a server later, edit it from the Servers page. Leaving **Bind Password** empty keeps
-the stored one.
+the stored one, unless you change the **LDAP URL** or turn on **Skip TLS verification**. Then
+type the password again: EasyDC sends the stored one only to the address it was saved for.
 
 ## Find your way around
 
