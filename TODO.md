@@ -6,12 +6,21 @@ Windows admin machine, and to hear about problems before users do. Rare, risky j
 
 Samba is GPLv3 and EasyDC is MIT. Read its source (`python/samba/netcmd/`) and Microsoft's
 MS-ADTS to learn what is written, but do not copy its code. Some of these ideas come from
-SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0) and samba-admin-webapp (MIT): use their
-docs, not their code or text.
+SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
+(Apache-2.0): use their docs, not their code or text.
+
+## 0.7.5: the bind password goes only where it went before
+
+- **Ask for the bind password again** when a server's address changes, or when its edit would
+  stop checking or encrypting the connection: **Skip TLS verification** turned on, or an
+  `ldap://` address. Today an EasyDC admin can point a server at another host and keep the
+  saved password, and EasyDC then sends it there when it signs in, so a stolen admin session
+  becomes the domain's long-lived password. Changing only the name needs no password. Record a
+  refusal in the audit log, and test that the saved password is never sent to the new address.
 
 ## 0.7.4: GPO folder permissions and site links
 
-Ready to release. Tested on LAB with Samba 4.19.5-Ubuntu:
+Released on 2026-12-02. Tested on LAB with Samba 4.19.5-Ubuntu:
 
 - **Permissions:** the folders and `GPT.INI` EasyDC made, and a file added with `smbclient`,
   have no object ACEs. A normal user can read the file but cannot add one.
@@ -45,6 +54,11 @@ Still to test, but not holding up the release:
 
 - **Launch it.** Post the release on the Samba mailing list, r/sysadmin and r/selfhosted, with
   the screenshots and the one-line Docker install, and let real users shape what comes next.
+  Add a few short guides to the website, so people searching for the task find EasyDC, such as
+  "Reset an AD password without RSAT" and "Manage Samba AD from a browser".
+- **Say that a reset password still works for a while.** Samba accepts the old password for NTLM
+  sign-ins for `old password allowed period` minutes after a change or reset, 60 by default.
+  Say so in the docs and in the reset dialog, for someone resetting a stolen password.
 - **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
   file.
 - **The last inline styles.** 25 are left; move them into the stylesheet.
@@ -324,7 +338,9 @@ The most common remaining reason to open ADSI Edit.
   general editor could let someone gain admin rights. Read the schema to refuse system-only
   and computed attributes, handle multi-valued ones, and show the old and new value before
   saving.
-- **Never show or write secrets**, such as `unicodePwd` and `supplementalCredentials`.
+- **Never show or write secrets**, such as `unicodePwd` and `supplementalCredentials`, LAPS
+  passwords, BitLocker recovery keys and gMSA passwords. Hide them by name, whatever the bind
+  account can read.
 - **Never put attributes that grant access on the list**, such as `userAccountControl`, SPNs,
   delegation, `sIDHistory` and `adminCount`. They and security descriptors stay read-only here.
 - **Record every change** in the audit log, with the old and new value.
@@ -413,7 +429,13 @@ exactly when, and it misses a change that was undone in between.
 - **Sign in with your own AD account, as an option.** Changes would be made with each person's
   own rights through Kerberos, not the bind account. Look at it with Kerberos for SMB (1.0).
   Keep today's way, which lets helpdesk staff work without rights in the domain. Scheduled
-  checks would still need a service account, and self-service its own design.
+  checks would still need a service account, and self-service its own design. If AD groups
+  decide what someone may do in EasyDC, name each group by its SID or full DN, never its name
+  alone, since anyone who can create a group could make one with the same name. Check often
+  that the account is still enabled and still in the group, and end its session when not.
+- **Use another DC when the main one is down.** EasyDC already knows the domain's other DCs.
+  Check each one's certificate, send the bind password only to DCs of the same domain, and
+  show which DC EasyDC is using.
 - **Show LAPS passwords and BitLocker recovery keys**, after 0.10.x. The bind account may be
   able to read them all, so this needs its own permission, off by default. Read one only when
   someone asks for it, and record who viewed which, but never the password or key itself.
