@@ -9,7 +9,7 @@ MS-ADTS to learn what is written, but do not copy its code. Some of these ideas 
 SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
 (Apache-2.0): use their docs, not their code or text.
 
-## 0.7.5: the bind password goes only where it went before
+## 0.7.5: the bind password, five security checks, and the old password
 
 - **Ask for the bind password again** when a server's address changes, or when its edit would
   stop checking or encrypting the connection: **Skip TLS verification** turned on, or an
@@ -17,6 +17,21 @@ SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and 
   saved password, and EasyDC then sends it there when it signs in, so a stolen admin session
   becomes the domain's long-lived password. Changing only the name needs no password. Record a
   refusal in the audit log, and test that the saved password is never sent to the new address.
+  **Done.**
+- **Five more security checks:** accounts without Kerberos pre-authentication, user accounts
+  with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
+  Everyone or Anonymous in Pre-Windows 2000 Compatible Access. **Done.** Tested on LAB26
+  (4.23.6): a new domain passes all five, and each warns or fails when it should. LAB (4.19.5)
+  shows none of them. Samba linked Anonymous Logon as the object under WellKnown Security
+  Principals, not as a `CN=S-1-5-7` foreign security principal, so members are matched by SID;
+  `samba-tool group listmembers` does not show that member.
+- **Say that a reset password still works for a while.** Samba accepts the old password for NTLM
+  sign-ins for `old password allowed period` minutes after a change or reset, 60 by default.
+  **Done**, in the docs and the reset dialog. Tested on LAB26: after a reset in EasyDC, both the
+  old and the new password signed in over NTLM.
+- **Later, not in 0.7.5: name the group an admin was put in.** The admin guard names the first
+  powerful group it finds, so a member of Domain Admins shows as "is in Administrators" (true,
+  through nesting, but less clear). Prefer a group the account is directly in.
 
 ## 0.7.4: GPO folder permissions and site links
 
@@ -56,9 +71,6 @@ Still to test, but not holding up the release:
   the screenshots and the one-line Docker install, and let real users shape what comes next.
   Add a few short guides to the website, so people searching for the task find EasyDC, such as
   "Reset an AD password without RSAT" and "Manage Samba AD from a browser".
-- **Say that a reset password still works for a while.** Samba accepts the old password for NTLM
-  sign-ins for `old password allowed period` minutes after a change or reset, 60 by default.
-  Say so in the docs and in the reset dialog, for someone resetting a stolen password.
 - **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
   file.
 - **The last inline styles.** 25 are left; move them into the stylesheet.
@@ -66,10 +78,6 @@ Still to test, but not holding up the release:
 - **Check HTTPS in the Docker image.**
 - **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
   This needs a Windows computer too.
-- **Five more security checks:** accounts without Kerberos pre-authentication, user accounts
-  with SPNs (worse on an admin), a krbtgt password older than a year, Guest enabled, and
-  Everyone or Anonymous in Pre-Windows 2000 Compatible Access. Check a new Samba domain on LAB
-  first, so its defaults, such as krbtgt's own SPN, are not reported.
 - **Test against a real Samba DC in CI.** The unit tests use no DC, and LAB has only 4.19.5.
   Start a throwaway DC with one version, test the changes EasyDC makes to it, then add more
   versions. Include GPO folder permissions, and use the results for the known problems below.
@@ -230,9 +238,29 @@ command for them.
   IDs and ignores these, so say when they apply. Changing a UID can cut people off from their
   files: check for duplicates, and warn with the old and new value. Admins only. Test on LAB,
   with and without SSSD's ID mapping.
+- **UIDs and GIDs done properly:** suggest the next free ID, and add a health check for users
+  or groups that share one. Duplicates mix up file permissions without any error, above all
+  across NFS shares.
 - **Show lockouts on every DC.** Each DC keeps its own count of wrong passwords, and the Users
   page reads from one. For a user, show every DC's count, last wrong password and lockout time,
   to help find which DC gets the wrong passwords. A DC that cannot be reached is **unknown**.
+
+## 0.8.x: the Linux side of the domain
+
+Samba AD is mostly chosen by networks with both Windows and Linux, often run by Linux admins.
+RSAT serves the Windows side; nothing gives a Linux admin a good view of theirs. Both of these
+are read-only. Check the SSSD details on the LAB client first.
+
+- **"Why can't alice sign in to server X?"** One page that checks each likely cause: disabled,
+  expired, locked out on any DC, password expired, no UID or SSH key where one is needed, not
+  allowed on that server (see 0.9.x), the server's own join broken, or a clock that is off.
+  Say what each answer is based on, and which ones EasyDC cannot see from AD, such as the
+  server's own `sssd.conf`.
+- **Linux computers:** the distribution and version that joining stores in AD, and whether the
+  join looks healthy. SSSD changes the computer's password regularly, so one unchanged for
+  months probably has a broken join; check on LAB how often it changes. Show the exact join
+  commands for a new server, with the domain's values filled in, an OU chosen, and the access
+  line from 0.9.x.
 
 ## 0.9.0: self-service for domain users
 
@@ -312,6 +340,39 @@ site with only Linux may not have.
   in on the Linux client.
 - **A docs page**, with the firewall and reverse proxy setup.
 
+## 0.9.x: who can sign in where
+
+AD has no rule like "these users may use these systems" that both Windows and Linux enforce.
+**Log On To** (`userWorkstations`) is a short list of names for Windows clients, and SSSD
+ignores it. So each computer is set up once to allow only an access group, and from then on
+access is managed from either side.
+
+- **Test it on LAB first**, on the Linux client: an access group, the `sssd.conf` line that
+  allows only its members, nested groups, a computer's own group together with its OU's, and
+  how long a removal takes to apply.
+- **Access groups**, created by EasyDC: one per system (`access-web01`) or per OU of systems
+  (`access-linux-prod`). Each computer's line accepts both its own group and its OU's.
+- **Both sides, one source.** An **Access** tab on users and groups (the systems they can sign
+  in to, and through which group) and on computers and OUs (who can sign in, and from where).
+  All of them change the same group membership, read from AD each time, so they never
+  disagree, and a change made with RSAT or `samba-tool` shows too. When adding someone to a
+  computer, ask whether it is for that computer or its whole OU.
+- **Who may change access:** a new **Access** area for delegated staff, the guard on admin
+  accounts, and the audit log.
+- **Warn when a computer with access groups moves to another OU**: its `sssd.conf` does not
+  change with it, and EasyDC cannot see that file.
+- **Say what it cannot do**, on the pages and in the docs: computers cache membership (SSSD for
+  about 90 minutes by default, Windows until the next sign-in), someone already signed in
+  stays signed in, local accounts such as root are not affected, and a computer that was
+  never set up lets in whoever it did before. Show how to force a refresh.
+- **Windows:** the same groups in a GPO's sign-in rights on the computers' OU, with GPO editing
+  from 0.8.0. Needs a Windows client to test.
+- **With the sudo rules**, show who can sign in to a system and who is an admin there, in one
+  place.
+- **Then access for a limited time**, such as "bob on db01 for 4 hours", with the scheduler
+  from 0.10.0. If EasyDC is down when it ends, remove it as soon as EasyDC is back, and say
+  so on the page.
+
 ## 0.10.0: monitoring and alerts
 
 - **Scheduled health checks**, using the checks EasyDC already has.
@@ -322,6 +383,11 @@ site with only Linux may not have.
 - **Alert on SYSVOL drift**, by running the 0.8.0 comparison on a schedule.
 - **Respect hidden findings.** Do not alert on a finding someone hid. One hidden until it
   changes alerts again when it comes back.
+- **A read-only status API for monitoring tools** such as Uptime Kuma, Zabbix or Prometheus:
+  each server's health, from the last scheduled check, so a monitoring tool asking every
+  minute does not run the checks against the DCs each time. Use API tokens, as in "A write
+  API" below, that can only read this. Hidden findings count as they do on the Health page.
+  Never include secrets, and give the URL a version, such as `/api/v1/`.
 
 - **Also send the audit log to the system log** (the journal, or the container's output), never
   with secrets. Admins can forward it to another server, where someone who takes over EasyDC
@@ -425,7 +491,21 @@ exactly when, and it misses a change that was undone in between.
 
 ## Maybe later
 
-- **SSO and a public API**, if users ask for them.
+- **SSO**, if users ask for it.
+- **A write API**, if users ask for one, such as creating and disabling users from an HR system
+  or a script. Its value over `samba-tool` or LDAP is that a script gets EasyDC's rules
+  without the bind password. A token with full rights is as powerful as an admin session and
+  lasts much longer, so it needs these from the start:
+  - **API tokens** created by an admin, each with its own role or delegated areas, shown once,
+    stored as a hash, with an expiry date, and easy to revoke. Show when each was last used.
+  - **The same rules as the web pages:** the same access checks, the guard on admin accounts,
+    and the audit log, under the token's name.
+  - **A limit on calls** per token, and a versioned URL (`/api/v1/`) so upgrades do not break
+    scripts.
+- **An Ansible collection**, on top of the write API: Linux admins automate with Ansible.
+- **Kerberos keytabs for Linux services**: create a service account with its SPN, and download
+  a keytab for Nginx, Apache, PostgreSQL or NFS, built by EasyDC with no shell on the DC.
+  Admin only, shown once, and logged.
 - **Sign in with your own AD account, as an option.** Changes would be made with each person's
   own rights through Kerberos, not the bind account. Look at it with Kerberos for SMB (1.0).
   Keep today's way, which lets helpdesk staff work without rights in the domain. Scheduled
