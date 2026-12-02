@@ -25,8 +25,18 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Security** | Anonymous LDAP access | `dSHeuristics` allows anonymous operations |
 | **Security** | Unconstrained delegation | An account other than a DC is trusted for unconstrained delegation |
 | **Security** | Privileged groups | A disabled account is still in Domain Admins, Enterprise Admins, Schema Admins or Administrators — directly or through nested groups |
+| **Security** | Kerberos pre-authentication | An enabled account does not need Kerberos pre-authentication, so anyone can get data to guess its password from offline (warn); one of them is an admin (fail) |
+| **Security** | User accounts with SPNs | An enabled user account has a service principal name, so any domain user can get a ticket to guess its password from offline (warn); one of them is an admin (fail). Computer accounts are not reported: their passwords are long and random |
+| **Security** | krbtgt password age | The domain's krbtgt password has not changed for over a year. A ticket forged with a stolen copy of it works until it changes |
+| **Security** | Guest account | The Guest account is enabled |
+| **Security** | Pre-Windows 2000 Compatible Access | Everyone or Anonymous Logon is in the group, so users and groups can be read without signing in. Authenticated Users, the default, is fine. Members are matched by SID, so this finds Anonymous Logon even when `samba-tool group listmembers` does not show it |
 | **Hygiene** | Stale computers | Enabled computer accounts with no logon for **90 days** |
 | **Hygiene** | Password flags | Accounts flagged *password not required* (fail) |
+
+An account counts as an admin when it is in a powerful group such as Domain Admins or
+Administrators, directly, through other groups or through its primary group, or is the
+built-in Administrator. EasyDC reads the membership each time, not `adminCount`, which Samba
+does not keep up to date.
 
 Passwords that never expire are not a finding, because
 [NIST advises](https://pages.nist.gov/800-63-4/sp800-63b.html) against making people change

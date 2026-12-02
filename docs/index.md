@@ -259,6 +259,8 @@ Get started
 <li>LDAPS reachability and certificate expiry</li>
 <li>Machine account quota and anonymous LDAP access</li>
 <li>Unconstrained delegation, and disabled accounts in privileged groups</li>
+<li>Kerberos pre-authentication, user accounts with SPNs, and the krbtgt password's age</li>
+<li>The Guest account, and anonymous access through Pre-Windows 2000 Compatible Access</li>
 </ul>
 </div>
 <div class="es-card ed-check">

@@ -144,7 +144,7 @@ impl HealthReport {
 
 /// Every check's id, for what may be hidden. A test keeps it in step with
 /// the checks themselves.
-pub const CHECK_IDS: [&str; 14] = [
+pub const CHECK_IDS: [&str; 19] = [
     "clock_skew",
     "functional_levels",
     "fsmo_roles",
@@ -156,6 +156,11 @@ pub const CHECK_IDS: [&str; 14] = [
     "anonymous_bind",
     "delegation",
     "privileged_groups",
+    "no_preauth",
+    "user_spns",
+    "krbtgt_password",
+    "guest_account",
+    "pre_windows_2000",
     "password_policy",
     "stale_computers",
     "password_hygiene",
@@ -231,6 +236,8 @@ struct Ctx {
     /// the record types present at that name.
     dns: HashMap<String, Vec<String>>,
     dns_error: Option<String>,
+    /// The domain's own SID, `S-1-5-21-…`, for finding accounts by RID.
+    domain_sid: Option<String>,
 }
 
 // ── low-level helpers ─────────────────────────────────────────────────────────
@@ -1282,6 +1289,227 @@ fn judge_password_flags(c: CheckResult, scan: &remediate::PasswordFlagScan) -> C
     }
 }
 
+// ── Kerberos and default accounts ─────────────────────────────────────────────
+
+const UAC_DISABLED: i64 = 0x0002;
+const UAC_DONT_REQ_PREAUTH: i64 = 0x0040_0000;
+/// Not disabled.
+const ENABLED: &str = "(!(userAccountControl:1.2.840.113556.1.4.803:=2))";
+/// How many accounts a finding names before "… and N more".
+const LISTED: usize = 15;
+/// How many accounts are asked whether they are admins: a few searches each.
+const ASKED: usize = 50;
+
+/// An account a check found, and why it is an admin if it is one.
+#[derive(Debug, Clone, PartialEq)]
+struct Found {
+    name: String,
+    admin: Option<String>,
+}
+
+/// The accounts matching `filter`, each asked whether it is an admin: by
+/// group membership read now, not `adminCount`, which Samba does not keep up.
+async fn found_accounts(conn: &mut ldap3::Ldap, ctx: &Ctx, filter: &str) -> LdapResult<(Vec<Found>, bool)> {
+    let entries = search(conn, &ctx.base_dn, Scope::Subtree, filter, vec!["sAMAccountName"]).await?;
+    let powerful = ldap::Powerful::read(conn, &ctx.base_dn).await.ok();
+    let mut asked_all = powerful.is_some();
+    let mut found = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let name = attr_ci(e, "sAMAccountName");
+        let admin = match &powerful {
+            Some(p) if i < ASKED => p.reason(conn, &e.dn).await.unwrap_or_else(|_| {
+                asked_all = false;
+                None
+            }),
+            _ => {
+                asked_all = false;
+                None
+            }
+        };
+        found.push(Found { name, admin });
+    }
+    // Admins first, then by name.
+    found.sort_by(|a, b| b.admin.is_some().cmp(&a.admin.is_some()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok((found, asked_all))
+}
+
+/// Name the accounts, admins first, and say if some could not be asked.
+fn list_found(mut c: CheckResult, found: &[Found], asked_all: bool) -> CheckResult {
+    for f in found.iter().take(LISTED) {
+        c = c.line(match &f.admin {
+            Some(why) => format!("{} ({why})", f.name),
+            None => f.name.clone(),
+        });
+    }
+    if found.len() > LISTED {
+        c = c.line(format!("… and {} more", found.len() - LISTED));
+    }
+    if !asked_all && !found.is_empty() {
+        c = c.line("EasyDC could not tell whether every account is an admin.");
+    }
+    c
+}
+
+/// Without pre-authentication, anyone can ask the DC for data encrypted with
+/// the account's password and guess the password offline (AS-REP roasting).
+async fn check_no_preauth(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult {
+    let c = CheckResult::new("no_preauth", "Security", "Kerberos pre-authentication");
+    let filter = format!("(&(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:={UAC_DONT_REQ_PREAUTH}){ENABLED})");
+    match found_accounts(conn, ctx, &filter).await {
+        Ok((found, asked_all)) => judge_no_preauth(c, &found, asked_all),
+        Err(e) => c.skipped(format!("Search failed: {}", e)),
+    }
+}
+
+fn judge_no_preauth(c: CheckResult, found: &[Found], asked_all: bool) -> CheckResult {
+    if found.is_empty() {
+        return c.set(PASS, "Every enabled account needs Kerberos pre-authentication");
+    }
+    let admins = found.iter().filter(|f| f.admin.is_some()).count();
+    let c = list_found(c, found, asked_all).fix(
+        "Turn on Kerberos pre-authentication for these accounts: clear \"Do not require Kerberos preauthentication\" (0x400000 in userAccountControl). Without it, anyone can get data encrypted with the password and guess the password offline.",
+    );
+    let summary = format!("{} without Kerberos pre-authentication", plural(found.len(), "account", "accounts"));
+    if admins > 0 {
+        c.set(FAIL, format!("{summary}, {} of them an admin", admins))
+    } else {
+        c.set(WARN, summary)
+    }
+}
+
+/// Any domain user can ask for a ticket to a user's SPN and guess the
+/// password offline (Kerberoasting). Computer passwords are long and random,
+/// so only user accounts are reported.
+async fn check_user_spns(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult {
+    let c = CheckResult::new("user_spns", "Security", "User accounts with SPNs").link("SPNs", "spns");
+    let filter = format!("(&(objectCategory=person)(objectClass=user)(servicePrincipalName=*){ENABLED})");
+    match found_accounts(conn, ctx, &filter).await {
+        Ok((found, asked_all)) => judge_user_spns(c, &found, asked_all),
+        Err(e) => c.skipped(format!("Search failed: {}", e)),
+    }
+}
+
+fn judge_user_spns(c: CheckResult, found: &[Found], asked_all: bool) -> CheckResult {
+    if found.is_empty() {
+        return c.set(PASS, "No enabled user account has an SPN");
+    }
+    let admins = found.iter().filter(|f| f.admin.is_some()).count();
+    let c = list_found(c, found, asked_all).fix(
+        "Any domain user can get a ticket for these SPNs and try to guess the account's password offline. Give the account a long random password, or move the service to a computer account. Never use an admin account for a service.",
+    );
+    let summary = format!("{} with an SPN", plural(found.len(), "user account", "user accounts"));
+    if admins > 0 {
+        c.set(FAIL, format!("{summary}, {} of them an admin", admins))
+    } else {
+        c.set(WARN, summary)
+    }
+}
+
+/// A forged ticket (golden ticket) made with krbtgt's key works until that
+/// password changes. The domain's own krbtgt is RID 502; a read-only DC's
+/// `krbtgt_…` accounts are not looked at.
+async fn check_krbtgt_password(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult {
+    let c = CheckResult::new("krbtgt_password", "Security", "krbtgt password age");
+    let Some(sid) = &ctx.domain_sid else { return c.skipped("Could not read the domain's SID") };
+    let entries = match search(conn, &ctx.base_dn, Scope::Subtree, &format!("(objectSid={sid}-502)"), vec!["pwdLastSet"]).await {
+        Ok(e) => e,
+        Err(e) => return c.skipped(format!("Search failed: {}", e)),
+    };
+    let Some(e) = entries.first() else { return c.skipped("No krbtgt account found") };
+    let set = int_ci(e, "pwdLastSet");
+    if set <= 0 {
+        return c.skipped("The krbtgt account's pwdLastSet could not be read");
+    }
+    judge_krbtgt(c, filetime_to_unix(set), now_unix())
+}
+
+const KRBTGT_DAYS: i64 = 365;
+
+/// Only the date goes in the finding, not the age, so a finding hidden until
+/// it changes stays hidden until the password changes.
+fn judge_krbtgt(c: CheckResult, set_unix: i64, now: i64) -> CheckResult {
+    let age = (now - set_unix).max(0) / 86_400;
+    let (y, m, d) = civil_from_days(set_unix.div_euclid(86_400));
+    let c = c.line(format!("Last changed on {y:04}-{m:02}-{d:02}"));
+    if age > KRBTGT_DAYS {
+        c.set(WARN, format!("The krbtgt password has not changed for over {KRBTGT_DAYS} days"))
+            .fix("Change the krbtgt password twice, letting it replicate to every DC in between, so tickets already issued keep working. Until it changes, a ticket forged with a stolen copy of it keeps working. Test the change on a lab domain first.")
+    } else {
+        c.set(PASS, format!("Changed within the last {KRBTGT_DAYS} days"))
+    }
+}
+
+/// The Guest account (RID 501) signs in with no password.
+async fn check_guest_account(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult {
+    let c = CheckResult::new("guest_account", "Security", "Guest account");
+    let Some(sid) = &ctx.domain_sid else { return c.skipped("Could not read the domain's SID") };
+    let entries = match search(conn, &ctx.base_dn, Scope::Subtree, &format!("(objectSid={sid}-501)"), vec!["sAMAccountName", "userAccountControl"]).await {
+        Ok(e) => e,
+        Err(e) => return c.skipped(format!("Search failed: {}", e)),
+    };
+    judge_guest(c, entries.first().map(|e| (attr_ci(e, "sAMAccountName"), int_ci(e, "userAccountControl"))))
+}
+
+fn judge_guest(c: CheckResult, guest: Option<(String, i64)>) -> CheckResult {
+    match guest {
+        None => c.set(PASS, "The domain has no Guest account"),
+        Some((name, uac)) if uac & UAC_DISABLED != 0 => c.set(PASS, format!("{name} is disabled")),
+        Some((name, _)) => c
+            .set(WARN, format!("The Guest account ({name}) is enabled"))
+            .fix("Disable the Guest account on the Users page. Anyone could use it to sign in without a password."),
+    }
+}
+
+/// Members of Pre-Windows 2000 Compatible Access (S-1-5-32-554) can read
+/// most users and groups. Everyone or Anonymous Logon in it lets someone who
+/// has not signed in read them too. Authenticated Users is the default.
+///
+/// Members are told apart by SID, never by name: Anonymous Logon can be a
+/// foreign security principal named `CN=S-1-5-7`, or the object called
+/// "Anonymous Logon" under WellKnown Security Principals in the configuration.
+async fn check_pre_windows_2000(conn: &mut ldap3::Ldap, ctx: &Ctx) -> CheckResult {
+    let c = CheckResult::new("pre_windows_2000", "Security", "Pre-Windows 2000 Compatible Access");
+    let entries = match search(conn, &ctx.base_dn, Scope::Subtree, "(objectSid=S-1-5-32-554)", vec!["member"]).await {
+        Ok(e) => e,
+        Err(e) => return c.skipped(format!("Search failed: {}", e)),
+    };
+    let Some(group) = entries.first() else { return c.skipped("The group was not found") };
+    let mut sids = Vec::new();
+    let mut unread = 0;
+    for dn in attrs_ci(group, "member") {
+        match read_one(conn, &dn, vec!["objectSid"]).await.ok().as_ref().and_then(ldap::object_sid) {
+            Some(sid) => sids.push(sid),
+            None => unread += 1,
+        }
+    }
+    judge_pre_windows_2000(c, &sids, unread)
+}
+
+/// Everyone (S-1-1-0) and Anonymous Logon (S-1-5-7), as foreign security
+/// principals named by their SID.
+const OPEN_TO_ALL: [(&str, &str); 2] = [("S-1-1-0", "Everyone"), ("S-1-5-7", "Anonymous Logon")];
+
+/// `sids` are the members' SIDs; `unread` members' SIDs could not be read.
+fn judge_pre_windows_2000(c: CheckResult, sids: &[String], unread: usize) -> CheckResult {
+    let open: Vec<&str> = OPEN_TO_ALL
+        .iter()
+        .filter(|(sid, _)| sids.iter().any(|m| m.eq_ignore_ascii_case(sid)))
+        .map(|(_, name)| *name)
+        .collect();
+    let mut c = c.line(plural(sids.len() + unread, "member", "members"));
+    if unread > 0 {
+        c = c.line(format!("EasyDC could not read the SID of {}", plural(unread, "member", "members")));
+    }
+    if open.is_empty() && unread > 0 {
+        c.skipped("Could not tell whether Everyone or Anonymous Logon is a member")
+    } else if open.is_empty() {
+        c.set(PASS, "Neither Everyone nor Anonymous Logon is a member")
+    } else {
+        c.set(WARN, format!("{} in the group, so users and groups can be read without signing in", open.join(" and ")))
+            .fix("Remove Everyone and Anonymous Logon from Pre-Windows 2000 Compatible Access, unless something very old still needs them. Authenticated Users can stay.")
+    }
+}
+
 // ── driver ────────────────────────────────────────────────────────────────────
 
 /// Run the full battery against one server. Errors reaching the directory at
@@ -1308,6 +1536,8 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         Err(e) => (HashMap::new(), Some(e)),
     };
 
+    let domain_sid = read_one(&mut conn, &base_dn, vec!["objectSid"]).await.ok().as_ref().and_then(ldap::object_sid);
+
     let ctx = Ctx {
         domain: base_dn_to_domain(&base_dn),
         base_dn: base_dn.clone(),
@@ -1315,6 +1545,7 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         dcs,
         dns,
         dns_error,
+        domain_sid,
     };
 
     let checks = vec![
@@ -1330,6 +1561,11 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         check_anonymous_bind(&mut conn, &ctx).await,
         check_delegation(&mut conn, &ctx).await,
         check_privileged_groups(&mut conn, &ctx).await,
+        check_no_preauth(&mut conn, &ctx).await,
+        check_user_spns(&mut conn, &ctx).await,
+        check_krbtgt_password(&mut conn, &ctx).await,
+        check_guest_account(&mut conn, &ctx).await,
+        check_pre_windows_2000(&mut conn, &ctx).await,
         check_stale_computers(&mut conn, &ctx).await,
         check_password_hygiene(&mut conn, &ctx).await,
     ];
@@ -1577,5 +1813,84 @@ mod password_tests {
         let c = judge_password_flags(check("password_hygiene"), &scan);
         assert_eq!(c.status, FAIL);
         assert!(c.detail.iter().any(|l| l == "Password not required: alice"));
+    }
+
+    fn found(name: &str, admin: Option<&str>) -> Found {
+        Found { name: name.into(), admin: admin.map(Into::into) }
+    }
+
+    #[test]
+    fn accounts_without_preauth_warn_and_an_admin_fails() {
+        assert_eq!(judge_no_preauth(check("no_preauth"), &[], true).status, PASS);
+
+        let c = judge_no_preauth(check("no_preauth"), &[found("legacy", None)], true);
+        assert_eq!((c.status, c.summary.as_str()), (WARN, "1 account without Kerberos pre-authentication"));
+        assert_eq!(c.detail, ["legacy"]);
+
+        let c = judge_no_preauth(check("no_preauth"), &[found("ops", Some("is in Domain Admins")), found("legacy", None)], true);
+        assert_eq!(c.status, FAIL);
+        assert_eq!(c.summary, "2 accounts without Kerberos pre-authentication, 1 of them an admin");
+        assert_eq!(c.detail[0], "ops (is in Domain Admins)");
+    }
+
+    #[test]
+    fn user_spns_warn_and_an_admin_fails() {
+        assert_eq!(judge_user_spns(check("user_spns"), &[], true).status, PASS);
+        assert_eq!(judge_user_spns(check("user_spns"), &[found("svc-sql", None)], true).status, WARN);
+        let c = judge_user_spns(check("user_spns"), &[found("Administrator", Some("is the domain's built-in Administrator account"))], true);
+        assert_eq!(c.status, FAIL);
+
+        let c = judge_user_spns(check("user_spns"), &[found("svc-sql", None)], false);
+        assert!(c.detail.iter().any(|l| l.contains("could not tell")), "{:?}", c.detail);
+    }
+
+    #[test]
+    fn a_long_list_is_cut_short() {
+        let many: Vec<Found> = (0..20).map(|i| found(&format!("svc{i:02}"), None)).collect();
+        let c = judge_user_spns(check("user_spns"), &many, true);
+        assert_eq!(c.detail.len(), LISTED + 1);
+        assert_eq!(c.detail.last().unwrap(), "… and 5 more");
+    }
+
+    #[test]
+    fn an_old_krbtgt_password_warns_and_the_finding_stays_the_same() {
+        let set = days_from_civil(2024, 3, 1) * 86_400;
+        let fresh = judge_krbtgt(check("krbtgt_password"), set, set + 30 * 86_400);
+        assert_eq!(fresh.status, PASS);
+        assert_eq!(fresh.detail, ["Last changed on 2024-03-01"]);
+
+        let old = judge_krbtgt(check("krbtgt_password"), set, set + 400 * 86_400);
+        let older = judge_krbtgt(check("krbtgt_password"), set, set + 401 * 86_400);
+        assert_eq!(old.status, WARN);
+        assert_eq!((old.summary.as_str(), &old.detail), (older.summary.as_str(), &older.detail), "a day later, the same finding");
+    }
+
+    #[test]
+    fn only_an_enabled_guest_warns() {
+        assert_eq!(judge_guest(check("guest_account"), None).status, PASS);
+        assert_eq!(judge_guest(check("guest_account"), Some(("Guest".into(), 0x222))).status, PASS);
+        let c = judge_guest(check("guest_account"), Some(("Visitor".into(), 0x220)));
+        assert_eq!((c.status, c.summary.as_str()), (WARN, "The Guest account (Visitor) is enabled"));
+    }
+
+    #[test]
+    fn everyone_or_anonymous_in_pre_windows_2000_warns() {
+        let sids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let judge = |v: &[&str], unread| judge_pre_windows_2000(check("pre_windows_2000"), &sids(v), unread);
+        assert_eq!(judge(&["S-1-5-11"], 0).status, PASS, "Authenticated Users is the default");
+        assert_eq!(judge(&[], 0).status, PASS);
+
+        let c = judge(&["S-1-5-11", "S-1-5-7"], 0);
+        assert_eq!(c.status, WARN);
+        assert!(c.summary.starts_with("Anonymous Logon in the group"), "{}", c.summary);
+        assert_eq!(c.detail, ["2 members"]);
+
+        let c = judge(&["S-1-1-0", "S-1-5-7"], 0);
+        assert!(c.summary.starts_with("Everyone and Anonymous Logon in the group"), "{}", c.summary);
+
+        let c = judge(&["S-1-5-11"], 1);
+        assert_eq!(c.status, SKIP, "a member it cannot read could be either");
+        assert_eq!(c.detail, ["2 members", "EasyDC could not read the SID of 1 member"]);
+        assert_eq!(judge(&["S-1-5-7"], 1).status, WARN, "what it did read is still reported");
     }
 }

@@ -85,6 +85,11 @@ saves in some countries) and tabs all work, in UTF-8 or Windows' own encoding.
   password older than the maximum password age (from the domain policy, or the user's
   PSO) shows **Password expired**. Either way the user cannot sign in with their old
   password; on a PC, Windows asks for a new one.
+- **The old password works for a while after a reset.** Samba accepts it for NTLM
+  sign-ins, such as some file share connections, for `old password allowed period`
+  minutes after a change or reset: 60 by default, set in `smb.conf` on each DC. Kerberos
+  sign-ins use the new password at once. If you reset a password because someone else
+  knows it, also disable the account for that time, or set the period to 0 on every DC.
 - **Password**, a tab in the user's details, shows when the password was last set and when it
   expires (by the domain policy or the user's PSO), and has three switches: *User must
   change password at next sign-in*, *User cannot change password* and *Password never

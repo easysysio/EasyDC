@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Five more security checks on the Health page: accounts that do not need Kerberos pre-authentication, user accounts with SPNs, a krbtgt password unchanged for over a year, an enabled Guest account, and Everyone or Anonymous Logon in Pre-Windows 2000 Compatible Access. The first two fail when one of the accounts is an admin, and warn otherwise.
+- The Reset Password dialog and the docs say that Samba still accepts the old password for NTLM sign-ins for an hour by default (`old password allowed period`), and what to do when someone else knows it.
+
 ### Security
 - Changing a server's LDAP URL, or turning on **Skip TLS verification**, now needs the bind password typed again. Before, an EasyDC admin could point a server at another host and keep the stored password, and EasyDC would send it there when it signed in. Someone who took over an admin's session could have used this to get the domain account's password. A refused edit is in the audit log as a failed `server.update`, and changing only the name or the Bind DN still keeps the stored password.
 
