@@ -150,6 +150,9 @@ jobs:
       - name: Download the binaries
         uses: actions/download-artifact@v8
         with:
+          # Only the packages: CI runs in this workflow too, and its Docker
+          # job leaves a build record that must not become a release file.
+          pattern: packages-*
           path: packages
           merge-multiple: true
 
@@ -214,6 +217,9 @@ jobs:
       - name: Download all packages
         uses: actions/download-artifact@v8
         with:
+          # Only the packages: CI runs in this workflow too, and its Docker
+          # job leaves a build record that must not become a release file.
+          pattern: packages-*
           path: dist
           merge-multiple: true
 
