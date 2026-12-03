@@ -1,0 +1,298 @@
+//! Tests against a real Samba DC: the changes EasyDC makes, made on a DC.
+//!
+//! The other tests use no DC, and a change the DC refuses (or takes in a way
+//! EasyDC does not expect) only shows on a real one. CI starts a throwaway DC
+//! for each Samba version it tests and runs these against it. They are
+//! ignored otherwise, so `cargo test` needs no network. To run them against
+//! a test domain of your own:
+//!
+//! ```text
+//! EASYDC_TEST_DC=ldaps://dc1.ci.test \
+//! EASYDC_TEST_DC_USER='CN=Administrator,CN=Users,DC=ci,DC=test' \
+//! EASYDC_TEST_DC_PASSWORD='...' \
+//! cargo test dc_tests -- --ignored --test-threads=1
+//! ```
+//!
+//! Each test works in an OU of its own, named "EasyDC test" and a random
+//! suffix, and removes it at the end, whether it passed or not. Never point
+//! them at a production domain.
+
+use ldap3::{Scope, SearchEntry};
+
+use crate::ldap::{self, LdapResult};
+use crate::models::Server;
+
+const IGNORED: &str = "needs a test DC: set EASYDC_TEST_DC";
+
+fn server() -> Server {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set. {IGNORED}."));
+    Server {
+        id: 0,
+        name: "test DC".into(),
+        ldap_url: var("EASYDC_TEST_DC"),
+        bind_dn: var("EASYDC_TEST_DC_USER"),
+        bind_password: var("EASYDC_TEST_DC_PASSWORD"),
+        // A test DC has its own self-made certificate.
+        skip_tls: true,
+    }
+}
+
+/// A short random name, within the 20 characters an account name may have.
+fn unique(prefix: &str) -> String {
+    format!("{prefix}{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+}
+
+/// A password every Samba version's default policy takes.
+fn password() -> String {
+    format!("Ez-{}-Dc9!", &uuid::Uuid::new_v4().simple().to_string()[..10])
+}
+
+macro_rules! check {
+    ($cond:expr, $($msg:tt)+) => {
+        if !$cond {
+            return Err(format!($($msg)+));
+        }
+    };
+}
+
+/// An OU for one test, removed with everything in it when the test ends.
+struct TestOu {
+    dn: String,
+}
+
+impl TestOu {
+    async fn new(conn: &mut ldap3::Ldap, base_dn: &str) -> TestOu {
+        let name = unique("EasyDC test ");
+        ldap::create_ou(conn, base_dn, &name, "Made by EasyDC's DC tests; safe to delete.").await.expect("create the test OU");
+        TestOu { dn: format!("OU={name},{base_dn}") }
+    }
+
+    /// Delete the OU and everything in it, deepest first.
+    async fn remove(self, conn: &mut ldap3::Ldap) {
+        let found = conn.search(&self.dn, Scope::Subtree, "(objectClass=*)", vec!["1.1"]).await;
+        let mut dns: Vec<String> = match found.and_then(|r| r.success()) {
+            Ok((entries, _)) => entries.into_iter().map(|e| SearchEntry::construct(e).dn).collect(),
+            Err(e) => {
+                eprintln!("could not list {} to remove it: {e}", self.dn);
+                return;
+            }
+        };
+        dns.sort_by_key(|dn| std::cmp::Reverse(dn.len()));
+        for dn in dns {
+            if let Err(e) = conn.delete(&dn).await.and_then(|r| r.success()) {
+                eprintln!("could not delete {dn}: {e}");
+            }
+        }
+    }
+}
+
+/// Run a test's steps in a fresh OU, remove the OU, then fail if a step did.
+async fn in_test_ou<F>(steps: F)
+where
+    F: for<'a> AsyncFnOnce(&'a Server, &'a mut ldap3::Ldap, &'a str, &'a str) -> LdapResult<()>,
+{
+    let server = server();
+    let (mut conn, base_dn) = ldap::open_new(&server).await.expect("connect to the test DC");
+    let ou = TestOu::new(&mut conn, &base_dn).await;
+    let result = steps(&server, &mut conn, &base_dn, &ou.dn).await;
+    ou.remove(&mut conn).await;
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_user_from_creation_to_deletion() {
+    in_test_ou(async |server, conn, base_dn, ou| {
+        let name = unique("ezu");
+        let first = password();
+        ldap::create_user(
+            conn,
+            base_dn,
+            &ldap::NewUser {
+                username: &name,
+                first_name: "Test",
+                last_name: &name,
+                email: "",
+                password: &first,
+                profile: Default::default(),
+                parent: ou,
+                must_change: false,
+            },
+        )
+        .await?;
+
+        let users = ldap::list_users(conn, base_dn).await?;
+        let user = users.iter().find(|u| u.username == name).ok_or("the new user is not listed")?;
+        check!(user.enabled, "the new user is disabled");
+        check!(user.dn.ends_with(ou), "the user is not in the OU: {}", user.dn);
+
+        // The password works for a domain sign-in to EasyDC.
+        let signed_in = ldap::check_domain_password(server, &name, &first).await;
+        check!(signed_in.is_ok(), "the user's password was refused: {signed_in:?}");
+        let wrong = ldap::check_domain_password(server, &name, "Not-the-password-1").await;
+        check!(matches!(wrong, Err(ldap::DomainSignIn::Refused)), "a wrong password was not refused: {wrong:?}");
+
+        let target = ldap::find_user_for_change(conn, base_dn, &name, &server.bind_dn).await?;
+        ldap::set_user_enabled(conn, &target, false).await?;
+        let users = ldap::list_users(conn, base_dn).await?;
+        check!(users.iter().any(|u| u.username == name && !u.enabled), "the user is not disabled");
+        let disabled = ldap::check_domain_password(server, &name, &first).await;
+        check!(matches!(disabled, Err(ldap::DomainSignIn::Disabled)), "a disabled user could sign in: {disabled:?}");
+
+        let target = ldap::find_user_for_change(conn, base_dn, &name, &server.bind_dn).await?;
+        ldap::set_user_enabled(conn, &target, true).await?;
+        let second = password();
+        ldap::reset_password(conn, &target.dn, &second, false).await?;
+        let signed_in = ldap::check_domain_password(server, &name, &second).await;
+        check!(signed_in.is_ok(), "the new password was refused: {signed_in:?}");
+
+        ldap::delete_user(conn, base_dn, &name).await?;
+        let users = ldap::list_users(conn, base_dn).await?;
+        check!(!users.iter().any(|u| u.username == name), "the user is still there after deleting it");
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_group_and_its_members() {
+    in_test_ou(async |_server, conn, base_dn, ou| {
+        let user = unique("ezm");
+        ldap::create_user(
+            conn,
+            base_dn,
+            &ldap::NewUser {
+                username: &user,
+                first_name: "",
+                last_name: "",
+                email: "",
+                password: &password(),
+                profile: Default::default(),
+                parent: ou,
+                must_change: false,
+            },
+        )
+        .await?;
+        let group = unique("ezg");
+        // Global security.
+        ldap::create_group(conn, base_dn, &ldap::NewGroup { name: &group, description: "test", group_type: -2147483646, parent: ou })
+            .await?;
+
+        ldap::add_group_member(conn, base_dn, &group, &user).await?;
+        let detail = ldap::group_detail(conn, base_dn, &group).await?;
+        let member = detail.members.iter().find(|m| m.name.eq_ignore_ascii_case(&user)).ok_or("the user is not a member")?;
+        check!(member.kind == "user", "the member is a {}, not a user", member.kind);
+        let (_, groups) = ldap::user_groups(conn, base_dn, &user).await?;
+        check!(groups.iter().any(|g| g.name == group), "the user's groups do not include {group}");
+
+        ldap::remove_group_member(conn, base_dn, &group, &member.dn).await?;
+        let detail = ldap::group_detail(conn, base_dn, &group).await?;
+        check!(detail.members.is_empty(), "the group still has members: {:?}", detail.members.iter().map(|m| &m.name).collect::<Vec<_>>());
+
+        ldap::delete_group(conn, base_dn, &group).await?;
+        check!(ldap::group_detail(conn, base_dn, &group).await.is_err(), "the group is still there after deleting it");
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_password_policy_for_one_user() {
+    in_test_ou(async |_server, conn, base_dn, ou| {
+        let user = unique("ezp");
+        ldap::create_user(
+            conn,
+            base_dn,
+            &ldap::NewUser {
+                username: &user,
+                first_name: "",
+                last_name: "",
+                email: "",
+                password: &password(),
+                profile: Default::default(),
+                parent: ou,
+                must_change: false,
+            },
+        )
+        .await?;
+        let mut policy = ldap::get_password_policy(conn, base_dn).await?;
+        policy.min_length = 14;
+        let pso = unique("EasyDC test ");
+        let created = ldap::create_pso(conn, base_dn, &ldap::PsoSettings { name: &pso, description: "test", precedence: 9999, policy }).await;
+        // The policy lives outside the OU, so it is removed here whatever happens.
+        let result = async {
+            created?;
+            ldap::apply_pso(conn, base_dn, &pso, &user).await?;
+            let resultant = ldap::resultant_pso(conn, base_dn, &user).await?;
+            check!(resultant.as_deref() == Some(pso.as_str()), "the user's resultant policy is {resultant:?}, not {pso}");
+            Ok(())
+        }
+        .await;
+        let deleted = ldap::delete_pso(conn, base_dn, &pso).await;
+        result?;
+        deleted
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_dns_record_added_and_removed() {
+    in_test_ou(async |_server, conn, base_dn, _ou| {
+        let domain = ldap::base_dn_to_domain(base_dn).to_lowercase();
+        let zone = ldap::find_zone_dn(conn, base_dn, &domain).await?;
+        let node = unique("ezdns");
+        ldap::add_dns_record(conn, &zone, &node, "A", "192.0.2.10", 300).await?;
+        let found = async {
+            let nodes = ldap::list_dns_records(conn, &zone).await?;
+            let record = nodes
+                .iter()
+                .filter(|n| n.name.eq_ignore_ascii_case(&node))
+                .flat_map(|n| n.records.iter())
+                .find(|r| r.record_type == "A")
+                .cloned()
+                .ok_or("the record is not listed")?;
+            check!(record.value == "192.0.2.10", "the record says {}", record.value);
+            Ok(record)
+        }
+        .await;
+        // The record is outside the OU: remove it here whatever happened.
+        let raw = match &found {
+            Ok(r) => r.raw_hex.clone(),
+            Err(_) => String::new(),
+        };
+        if !raw.is_empty() {
+            ldap::delete_dns_record(conn, &zone, &node, &raw).await?;
+        }
+        found?;
+        let nodes = ldap::list_dns_records(conn, &zone).await?;
+        check!(
+            !nodes.iter().any(|n| n.name.eq_ignore_ascii_case(&node) && !n.records.is_empty()),
+            "the record is still there after deleting it"
+        );
+        Ok(())
+    })
+    .await;
+}
+
+/// A GPO is an object and a folder in SYSVOL, written over SMB. Creating it
+/// checks that the DC kept the folder's permissions on every part of it.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_gpo_and_its_folder() {
+    in_test_ou(async |server, conn, base_dn, _ou| {
+        let name = unique("EasyDC test GPO ");
+        crate::sysvol::create_gpo(server, conn, base_dn, &name).await?;
+        let gpos = ldap::list_gpos(conn, base_dn).await?;
+        let gpo = gpos.iter().find(|g| g.display_name == name).ok_or("the new GPO is not listed")?;
+        crate::sysvol::delete_gpo(server, conn, base_dn, &gpo.guid_url).await?;
+        let gpos = ldap::list_gpos(conn, base_dn).await?;
+        check!(!gpos.iter().any(|g| g.display_name == name), "the GPO is still there after deleting it");
+        Ok(())
+    })
+    .await;
+}

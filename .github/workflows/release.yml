@@ -22,21 +22,16 @@ permissions:
   contents: read
 
 jobs:
-  # The same tests CI runs on every push. A tag on a commit that fails them
-  # must not produce packages.
-  test:
-    name: Test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Test
-        run: cargo test --locked
+  # All of CI, the same workflow every push runs: tests, clippy, the Samba
+  # DCs, the Docker build, the audit and the docs. A tag on a commit that
+  # fails any of it must not produce packages.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
 
   build:
     name: Build ${{ matrix.arch }} packages
-    needs: test
+    needs: ci
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -65,11 +60,6 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} does not match version ${crate} in Cargo.toml"
             exit 1
           fi
-
-      # /bin/sh on the runner is dash, the shell Debian runs package scripts
-      # with, so this also proves the migration script has no bashisms.
-      - name: Test the legacy-install migration
-        run: sh packaging/tests/migrate-legacy.sh
 
       - uses: dtolnay/rust-toolchain@stable
         with:

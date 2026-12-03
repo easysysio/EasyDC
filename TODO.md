@@ -65,7 +65,15 @@ cannot even sign in to EasyDC, just when the admin needs it most.
   matters. Start a throwaway DC with one version, test the changes EasyDC makes to it, then add
   more versions. Include GPO folder permissions, and use the results for the known problems
   in 0.7.x.
-- **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
+  - **Built**, waiting for its first CI run. `src/dc_tests.rs` has five tests, ignored unless
+    `EASYDC_TEST_DC` is set: a user from creation to deletion (with domain sign-in, disabled and
+    a new password), a group and its members, a password policy for one user, a DNS record, and
+    a GPO with its SYSVOL folder and permissions. All five pass against LAB26. CI's `samba` job
+    provisions a DC in a container for Samba 4.19 (Ubuntu 24.04), 4.22 (Debian 13) and 4.23
+    (Ubuntu 26.04) and runs them.
+  - Later: the DC fallback with two DCs, the SSH key schema, and more of what EasyDC changes.
+- **Make the Release workflow reuse the CI checks**, so the two cannot drift apart. **Done:**
+  Release calls `ci.yml` as its first job, so a tag runs everything a push does.
 - **Check HTTPS in the Docker image.**
 
 ### Show each DC's Samba version

@@ -4,6 +4,8 @@ mod audit;
 mod auth;
 mod db;
 mod dc_removal;
+#[cfg(test)]
+mod dc_tests;
 mod delegation;
 mod failover;
 mod fsmo;

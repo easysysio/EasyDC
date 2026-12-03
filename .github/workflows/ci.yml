@@ -1,7 +1,9 @@
 # Continuous integration: every push to main and every pull request runs the
-# tests, clippy, the packaging script's tests, a Docker build, a dependency
-# audit and a strict docs build — so a regression is found when it is pushed,
-# not when a release is tagged. release.yml stays responsible for building and publishing.
+# tests, clippy, the packaging script's tests, the tests against a real Samba
+# DC, a Docker build, a dependency audit and a strict docs build — so a
+# regression is found when it is pushed, not when a release is tagged.
+# release.yml runs this same workflow before it builds anything, so the two
+# cannot drift apart, and stays responsible for building and publishing.
 #
 # The audit also runs weekly on its own: advisories are published against code
 # that has not changed, and 0.3.2's eight were all found that way.
@@ -14,6 +16,7 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -48,6 +51,78 @@ jobs:
       # /bin/sh on the runner is dash, the shell Debian runs package scripts with.
       - name: Test the legacy-install migration
         run: sh packaging/tests/migrate-legacy.sh
+
+  # The changes EasyDC makes, made on a real DC (src/dc_tests.rs). A throwaway
+  # Samba AD DC is provisioned in a container for each version, from the
+  # distribution's own packages: 4.19 as on Ubuntu 24.04, 4.22 on Debian 13
+  # and 4.23 on Ubuntu 26.04. Its LDAPS and SMB ports are published on
+  # 127.0.0.1, and its name points there, as a client would see it.
+  samba:
+    name: Samba DC (${{ matrix.image }})
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:trixie", "ubuntu:26.04"]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Started first: installing and provisioning takes about as long as
+      # building the tests. --privileged lets Samba keep the ACLs of SYSVOL
+      # in security.* extended attributes.
+      - name: Start the DC
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          password="Ci-$(openssl rand -hex 8)-Dc1!"
+          echo "::add-mask::$password"
+          echo "EASYDC_TEST_DC_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "127.0.0.1 dc1.ci.test dc1" | sudo tee -a /etc/hosts
+          docker run -d --name dc --hostname dc1 --privileged \
+            -p 127.0.0.1:636:636 -p 127.0.0.1:445:445 \
+            -e ADMIN_PASSWORD="$password" "$IMAGE" bash -c '
+              set -e
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -q
+              apt-get install -y -q samba-ad-dc samba-ad-provision winbind
+              rm -f /etc/samba/smb.conf
+              samba-tool domain provision --realm=CI.TEST --domain=CI --server-role=dc \
+                --dns-backend=SAMBA_INTERNAL --host-name=dc1 --adminpass="$ADMIN_PASSWORD"
+              exec samba --foreground --no-process-group --debug-stdout'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the tests
+        run: cargo test --locked --no-run
+
+      # The DC makes its own certificate on its first start; LDAPS answers
+      # once it has.
+      - name: Wait for the DC
+        run: |
+          for i in $(seq 1 90); do
+            if openssl s_client -connect 127.0.0.1:636 </dev/null >/dev/null 2>&1; then
+              docker exec dc samba --version
+              exit 0
+            fi
+            [ "$(docker inspect -f '{{.State.Running}}' dc)" = "true" ] || break
+            sleep 4
+          done
+          docker logs dc
+          echo "::error::The Samba DC did not start"
+          exit 1
+
+      - name: Test against the DC
+        env:
+          EASYDC_TEST_DC: ldaps://dc1.ci.test
+          EASYDC_TEST_DC_USER: CN=Administrator,CN=Users,DC=ci,DC=test
+        run: cargo test --locked dc_tests -- --ignored --test-threads=1
+
+      - name: The DC's log
+        if: failure()
+        run: docker logs dc 2>&1 | tail -200
 
   # Build the image from source, as `docker build .` does for anyone, start it,
   # and check it answers and keeps its database in the volume.
