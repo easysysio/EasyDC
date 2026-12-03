@@ -64,6 +64,35 @@ impl Fallback {
     pub fn message(&self) -> String {
         format!("{} is not answering, so EasyDC is using {}.", self.down, self.using)
     }
+
+    /// What the banner says after the message.
+    pub fn advice(&self) -> &'static str {
+        "Changes are made there, and reach the other DCs as they replicate. EasyDC tries the server's own DC again every minute."
+    }
+
+    /// The banner's text, for the page or for a page that asks afterwards.
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({ "message": self.message(), "advice": self.advice(), "reason": self.reason })
+    }
+}
+
+/// Marks each answer on a server's pages while another of its DCs is in use,
+/// so a page that loads its data afterwards can show the banner too: it was
+/// drawn before EasyDC knew the server's DC was down.
+pub async fn mark_response(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let id = server_in_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if let Some(id) = id
+        && using(id).is_some()
+    {
+        response.headers_mut().insert("x-easydc-fallback", axum::http::HeaderValue::from_static("1"));
+    }
+    response
+}
+
+/// The server id in "/servers/<id>/...".
+fn server_in_path(path: &str) -> Option<i64> {
+    path.strip_prefix("/servers/")?.split('/').next()?.parse().ok()
 }
 
 fn with<R>(server_id: i64, f: impl FnOnce(&mut State) -> R) -> R {
@@ -290,6 +319,14 @@ mod tests {
         assert!(needs_refresh(9104));
         assert!(rows(&db, 9104).await.is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn only_a_servers_pages_are_marked() {
+        assert_eq!(server_in_path("/servers/2/users"), Some(2));
+        assert_eq!(server_in_path("/servers/12"), Some(12));
+        assert_eq!(server_in_path("/servers/new"), None);
+        assert_eq!(server_in_path("/settings"), None);
     }
 
     #[tokio::test]

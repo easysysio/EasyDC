@@ -180,6 +180,7 @@ async fn main() {
         .route("/servers/:id", get(handlers::servers::server_detail))
         .route("/servers/switcher", get(handlers::servers::switcher))
         .route("/servers/:id/level", get(handlers::servers::server_level))
+        .route("/servers/:id/fallback", get(handlers::servers::server_fallback))
         .route("/servers/:id/overview/directory", get(handlers::servers::overview_directory))
         .route("/servers/:id/overview/health", get(handlers::servers::overview_health))
         .route("/servers/:id/find", get(handlers::servers::find))
@@ -265,6 +266,7 @@ async fn main() {
         .route("/servers/:id/gpo/:guid/links", get(handlers::ldap_mgmt::gpo_links))
         .route("/servers/:id/gpo/:guid/links/add", post(handlers::ldap_mgmt::gpo_link_add))
         .route("/servers/:id/gpo/:guid/links/remove", post(handlers::ldap_mgmt::gpo_link_remove))
+        .route_layer(middleware::from_fn(failover::mark_response))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

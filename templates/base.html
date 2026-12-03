@@ -18,6 +18,50 @@
     <link rel="stylesheet" href="/static/vendor/bootstrap-icons-1.11.0/bootstrap-icons.min.css">
     <link rel="stylesheet" href="/static/app/easydc.css">
     <script>
+    // Pages that load their data afterwards are drawn before EasyDC knows the
+    // server's DC is down. While another DC is in use, EasyDC marks its
+    // answers, and the banner is added then. This runs before the pages'
+    // own scripts, so it sees their first requests.
+    (function () {
+        'use strict';
+        const real = window.fetch.bind(window);
+        let asked = false;
+        function show(f) {
+            if (!f || !f.message || document.getElementById('easydcFallback')) return;
+            const box = document.createElement('div');
+            box.className = 'alert alert-warning d-flex align-items-start';
+            box.id = 'easydcFallback';
+            box.setAttribute('role', 'status');
+            const icon = document.createElement('i');
+            icon.className = 'bi bi-exclamation-triangle me-2';
+            const body = document.createElement('div');
+            const strong = document.createElement('strong');
+            strong.textContent = f.message;
+            body.append(strong, ' ' + f.advice);
+            if (f.reason) {
+                const why = document.createElement('div');
+                why.className = 'small mt-1';
+                why.textContent = f.reason;
+                body.append(why);
+            }
+            box.append(icon, body);
+            const place = document.getElementById('easydcNotice');
+            if (place) place.before(box);
+        }
+        window.fetch = function () {
+            return real.apply(window, arguments).then(function (r) {
+                const m = new URL(r.url, location.href).pathname.match(/^\/servers\/(\d+)\//);
+                if (m && !asked && r.headers.get('x-easydc-fallback') && !document.getElementById('easydcFallback')) {
+                    asked = true;
+                    real('/servers/' + m[1] + '/fallback', { headers: { Accept: 'application/json' } })
+                        .then(a => a.json()).then(show).catch(() => { asked = false; });
+                }
+                return r;
+            });
+        };
+    })();
+    </script>
+    <script>
     // Long lists, a page at a time. A <tbody data-paged="name"> gets a pager
     // under its table; its rows are searched by their data-search text (or
     // their text), from the box named by data-search-input. Pages add their
@@ -435,10 +479,10 @@
             </header>
             <main id="main" tabindex="-1" class="{% block container_class %}container{% endblock %} app-content">
                 {% if fallback %}
-                <div class="alert alert-warning d-flex align-items-start" role="status">
+                <div class="alert alert-warning d-flex align-items-start" role="status" id="easydcFallback">
                     <i class="bi bi-exclamation-triangle me-2"></i>
                     <div>
-                        <strong>{{ fallback.message }}</strong> Changes are made there, and reach the other DCs as they replicate. EasyDC tries the server's own DC again every minute.
+                        <strong>{{ fallback.message }}</strong> {{ fallback.advice }}
                         {% if fallback.reason %}<div class="small mt-1">{{ fallback.reason }}</div>{% endif %}
                     </div>
                 </div>

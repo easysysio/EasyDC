@@ -198,6 +198,16 @@ pub async fn server_level(State(state): State<AppState>, Path(id): Path<i64>) ->
     }
 }
 
+/// The banner's text while another of the server's DCs is in use, for a page
+/// that learned it from an answer it loaded afterwards. Empty otherwise.
+pub async fn server_fallback(State(state): State<AppState>, Path(id): Path<i64>) -> axum::response::Response {
+    let Some(server) = known_server(&state, id).await else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    let f = crate::failover::status(id, &crate::ldap::url_place(&server.ldap_url).0);
+    axum::Json(f.map(|f| f.view()).unwrap_or_else(|| serde_json::json!({}))).into_response()
+}
+
 /// The level is on every page of a server (in the sidebar), and on the
 /// Servers page for each one, but it only changes when someone raises it
 /// with samba-tool: read it at most this often. A failed read is not kept.

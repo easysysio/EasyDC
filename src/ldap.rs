@@ -4771,12 +4771,36 @@ pub async fn domain_level(ldap: &mut ldap3::Ldap) -> LdapResult<i64> {
         .ok_or_else(|| "Could not read the domain functional level".to_string())
 }
 
+/// A connection without a sign-in, to the server's DC or, when it cannot be
+/// reached, to one of the domain's other DCs. The domain and forest levels
+/// are the same on every DC. Whether a DC is down is left to `open_any`,
+/// which signs in.
+async fn connect_unsigned(server: &Server, wait: std::time::Duration) -> LdapResult<ldap3::Ldap> {
+    let hosts = if server.id > 0 { failover::candidates(server.id).await } else { Vec::new() };
+    let reason = match failover::down_reason(server.id).filter(|_| !hosts.is_empty()) {
+        Some(reason) => reason,
+        None => match connect_checked(server, &server.ldap_url, Some(wait)).await {
+            Ok(ldap) => return Ok(ldap),
+            Err((false, e)) => return Err(e),
+            Err((true, e)) => e,
+        },
+    };
+    for host in hosts {
+        if let Some(url) = crate::replication::url_for_host(&server.ldap_url, &host)
+            && let Ok(ldap) = connect_checked(server, &url, Some(wait)).await
+        {
+            return Ok(ldap);
+        }
+    }
+    Err(reason)
+}
+
 /// The domain, forest and DC levels from the rootDSE, which any client may
 /// read. There is no sign-in, so showing them can never count as a bad
 /// password on the bind account.
 pub async fn root_levels(server: &Server) -> LdapResult<(i64, i64, i64)> {
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-    let mut ldap = connect_only(server, &server.ldap_url, Some(WAIT)).await?;
+    let mut ldap = connect_unsigned(server, WAIT).await?;
     let names = vec!["domainFunctionality", "forestFunctionality", "domainControllerFunctionality"];
     let found = ldap.with_timeout(WAIT).search("", Scope::Base, "(objectClass=*)", names).await;
     let _ = ldap.unbind().await;

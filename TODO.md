@@ -49,8 +49,14 @@ cannot even sign in to EasyDC, just when the admin needs it most.
   and in the docs. The DC pages that reach other DCs already have the same limit.
 - **Test on LAB**, which has two DCs: stop Samba on the server's DC, then load pages, sign in
   as a domain user, make a change, and start Samba again.
-- **Built**, waiting for the LAB test. Unit tests cover the list, the order DCs are tried in,
-  forgetting it, the audit note, the health check and a run where no DC answers.
+- **Done, tested on LAB on 2026-12-03.** With Samba stopped on testdc, every page used testdc2
+  and said so, the health check failed the server's DC, and a user created then (and a create
+  refused by the password policy) had the audit note. The user replicated to testdc once it was
+  back, and EasyDC went back to testdc within the minute. The test found two gaps, both fixed:
+  pages that load their data afterwards showed no banner, and the functional level was read
+  only from the server's own DC. Not tested: a domain user signing in during a fallback, and a
+  DC that is switched off rather than stopped. Unit tests cover the list, the order DCs are
+  tried in, forgetting it, the audit note, the health check and a run where no DC answers.
 
 ### CI and the release
 
