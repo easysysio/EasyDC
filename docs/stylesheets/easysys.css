@@ -1219,3 +1219,41 @@ body:has(.es-home) .md-content {
 .es-shot--main { margin-top: 32px; }
 .es-shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; margin-top: 28px; }
 @media (max-width: 720px) { .es-shots { grid-template-columns: minmax(0, 1fr); } }
+
+/* ==========================================================================
+   Contact (between the call to action and the footer)
+   ========================================================================== */
+
+.es-contact {
+  background: var(--es-bg);
+  border-top: 1px solid var(--es-border);
+  padding: 72px 0;
+}
+
+.es-contact-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px 48px;
+}
+
+.es-home .es-contact .es-h2 {
+  font-size: 32px;
+}
+
+.es-home .es-contact .es-desc {
+  margin-top: 12px;
+  max-width: 620px;
+}
+
+.es-home .es-contact .es-btn {
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+@media screen and (max-width: 760px) {
+  .es-contact { padding: 48px 0; }
+  .es-contact-inner { flex-direction: column; align-items: flex-start; }
+  .es-home .es-contact .es-h2 { font-size: 26px; }
+  .es-home .es-contact .es-btn { width: 100%; justify-content: center; }
+}

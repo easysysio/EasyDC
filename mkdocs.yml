@@ -16,6 +16,7 @@ repo_url: https://github.com/easysysio/EasyDC
 repo_name: easysysio/EasyDC
 copyright: >
   MIT licensed · part of the EasySYS suite ·
+  Contact <a href="mailto:support@easysys.io">support@easysys.io</a> ·
   <a href="#__consent">Cookie settings</a>
 
 nav:
@@ -121,7 +122,7 @@ extra:
 extra_css:
   # Bump ?v= whenever a stylesheet changes so browsers fetch the new file
   # instead of serving a cached copy.
-  - stylesheets/easysys.css?v=2
+  - stylesheets/easysys.css?v=3
   - stylesheets/easydc.css?v=2
 
 extra_javascript:

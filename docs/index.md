@@ -414,6 +414,16 @@ EOF
 </div>
 </div>
 </section>
+<section id="contact" class="es-band es-contact">
+<div class="es-wrap es-contact-inner">
+<div class="es-contact-copy">
+<span class="es-kicker-lg">Contact us</span>
+<h2 class="es-h2">Questions, support or feedback?</h2>
+<p class="es-desc">Email the EasySYS team about installing or running EasyDC, or anything else in the suite.</p>
+</div>
+<a class="es-btn es-btn--primary es-btn--lg" href="mailto:support@easysys.io"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path></svg>support@easysys.io</a>
+</div>
+</section>
 <footer class="es-band es-footer">
 <div class="es-wrap es-footer-grid">
 <div>
@@ -441,6 +451,7 @@ EOF
 <a href="https://github.com/easysysio/EasyDC">GitHub</a>
 <a href="https://github.com/easysysio/EasyDC/releases">Releases</a>
 <a href="https://discord.gg/easysys">Discord</a>
+<a href="mailto:support@easysys.io">Contact us</a>
 </div>
 </div>
 <div class="es-wrap">
