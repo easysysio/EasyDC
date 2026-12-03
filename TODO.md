@@ -9,9 +9,93 @@ MS-ADTS to learn what is written, but do not copy its code. Some of these ideas 
 SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
 (Apache-2.0): use their docs, not their code or text.
 
+## 0.7.6: another DC when one is down, and the small items
+
+The small items from 0.7.x, and EasyDC keeps working when the server's DC is down. Copy the
+database first: remembering the domain's DCs is a database change.
+
+### First: copy the database
+
+- **Copy EasyDC's database before an upgrade changes it.** Copy it safely with SQLite (not
+  just the file), only when a change is needed, and stop if that fails. Only EasyDC's account
+  may read the copies. Keep a few, and document how to go back. Do this before the next
+  database change.
+
+### Use another DC when the server's DC does not answer
+
+Today each server is one LDAP URL, so when that DC is down every page fails, and domain users
+cannot even sign in to EasyDC, just when the admin needs it most.
+
+- **Remember the domain's DCs.** Each time EasyDC connects, save the DNS names of the DCs the
+  directory lists, in EasyDC's database, so the list survives a restart.
+- **Fall back only when the DC cannot be reached:** refused, no route, name not found, or no
+  answer in time. Try the other DCs with the same account, TLS setting and port. **Never** try
+  another DC when the sign-in is refused: a wrong password would count against the bind account
+  on every DC and could lock it out.
+- **Only DCs the directory names**, never DNS SRV records or names from anywhere else, so the
+  bind password goes only where the 0.7.5 fix allows.
+- **Say so on every page:** "dc1 is not answering, so EasyDC is using dc2." Remember a DC that
+  is down for about a minute, so each page does not wait for it, and go back to the server's
+  own DC as soon as it answers.
+- **Domain users signing in to EasyDC** use the same fallback.
+- **Record which DC a change was made on** in the audit log while EasyDC uses another DC.
+- **The Health page still fails** the server's own DC when it is down, even when another
+  answers.
+- **Certificates:** Samba makes its own certificate on each DC, so a machine that trusts one
+  DC's certificate may not trust another's. Say this when a fallback fails on its certificate,
+  and in the docs. The DC pages that reach other DCs already have the same limit.
+- **Test on LAB**, which has two DCs: stop Samba on the server's DC, then load pages, sign in
+  as a domain user, make a change, and start Samba again.
+
+### CI and the release
+
+- **Test against a real Samba DC in CI.** The unit tests use no DC, and LAB and LAB26 run
+  only 4.19.5 and 4.23.6. The Anonymous Logon member in 0.7.5 showed how much the version
+  matters. Start a throwaway DC with one version, test the changes EasyDC makes to it, then add
+  more versions. Include GPO folder permissions, and use the results for the known problems
+  in 0.7.x.
+- **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
+- **Check HTTPS in the Docker image.**
+
+### Show each DC's Samba version
+
+No version is free of problems, and distributions add fixes without changing the version
+Samba reports: LAB says `4.19.5-Ubuntu`, without Ubuntu's package revision. So do not recommend
+one version, or call a distribution's package out of date because of its number.
+
+- **Show each DC's Samba version** on the Domain Controllers page and in the health check. Ask
+  each DC for `vendorVersion` in its rootDSE, by name, or it is not returned. Do not use
+  `operatingSystemVersion`, which is not the Samba version. If a DC cannot be reached or gives
+  no version, show **unknown**. Check `vendorName` too, so a Windows DC is not taken for Samba.
+- **Warn when DCs run different series**, such as 4.19 and 4.23. This is normal during an
+  upgrade, so the warning can be hidden. Show different builds of one series, but do not warn:
+  their numbers cannot show which one has more fixes. Never count **unknown** as a match.
+- **General update advice:** install the distribution's latest Samba updates. Anyone who built
+  Samba themselves needs the latest release of a series Samba still supports. Link to Samba's
+  security page. EasyDC does not go online to check.
+
+### DNS
+
+- **Offer a PTR record** with a new A or AAAA record, when a matching reverse zone exists. Use
+  the most specific zone, and never change an existing PTR. If the PTR fails, keep the new
+  record and say so.
+- **Warn before changing DNS records the DCs need**, such as their own host, SRV and
+  `<GUID>._msdcs` records, or a zone's SOA and NS. Today only whole system zones are
+  protected. Work out which records they are, not just names starting with `_`, so DKIM,
+  DMARC and ACME records stay easy to edit.
+
+### Code
+
+- **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
+  file.
+- **The last inline styles.** 25 are left; move them into the stylesheet.
+- **Name the group an admin was put in.** The admin guard names the first powerful group it
+  finds, so a member of Domain Admins shows as "is in Administrators" (true, through nesting,
+  but less clear). Prefer a group the account is directly in.
+
 ## 0.7.5: the bind password, five security checks, and the old password
 
-Ready to release.
+Released on 2026-12-03.
 
 - **Ask for the bind password again** when a server's address changes, or when its edit would
   stop checking or encrypting the connection: **Skip TLS verification** turned on, or an
@@ -31,9 +115,6 @@ Ready to release.
   sign-ins for `old password allowed period` minutes after a change or reset, 60 by default.
   **Done**, in the docs and the reset dialog. Tested on LAB26: after a reset in EasyDC, both the
   old and the new password signed in over NTLM.
-- **Later, not in 0.7.5: name the group an admin was put in.** The admin guard names the first
-  powerful group it finds, so a member of Domain Admins shows as "is in Administrators" (true,
-  through nesting, but less clear). Prefer a group the account is directly in.
 
 ## 0.7.4: GPO folder permissions and site links
 
@@ -73,49 +154,14 @@ Still to test, but not holding up the release:
   the screenshots and the one-line Docker install, and let real users shape what comes next.
   Add a few short guides to the website, so people searching for the task find EasyDC, such as
   "Reset an AD password without RSAT" and "Manage Samba AD from a browser".
-- **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
-  file.
-- **The last inline styles.** 25 are left; move them into the stylesheet.
-- **Make the Release workflow reuse the CI checks**, so the two cannot drift apart.
-- **Check HTTPS in the Docker image.**
 - **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
   This needs a Windows computer too.
-- **Test against a real Samba DC in CI.** The unit tests use no DC, and LAB has only 4.19.5.
-  Start a throwaway DC with one version, test the changes EasyDC makes to it, then add more
-  versions. Include GPO folder permissions, and use the results for the known problems below.
-- **Offer a PTR record** with a new A or AAAA record, when a matching reverse zone exists. Use
-  the most specific zone, and never change an existing PTR. If the PTR fails, keep the new
-  record and say so.
-- **Warn before changing DNS records the DCs need**, such as their own host, SRV and
-  `<GUID>._msdcs` records, or a zone's SOA and NS. Today only whole system zones are
-  protected. Work out which records they are, not just names starting with `_`, so DKIM,
-  DMARC and ACME records stay easy to edit.
-- **Copy EasyDC's database before an upgrade changes it.** Copy it safely with SQLite (not
-  just the file), only when a change is needed, and stop if that fails. Only EasyDC's account
-  may read the copies. Keep a few, and document how to go back. Do this before the next
-  database change.
-
-### Samba version
-
-No version is free of problems, and distributions add fixes without changing the version
-Samba reports: LAB says `4.19.5-Ubuntu`, without Ubuntu's package revision. So do not recommend
-one version, or call a distribution's package out of date because of its number.
-
-- **Show each DC's Samba version** on the Domain Controllers page and in the health check. Ask
-  each DC for `vendorVersion` in its rootDSE, by name, or it is not returned. Do not use
-  `operatingSystemVersion`, which is not the Samba version. If a DC cannot be reached or gives
-  no version, show **unknown**. Check `vendorName` too, so a Windows DC is not taken for Samba.
-- **Warn when DCs run different series**, such as 4.19 and 4.23. This is normal during an
-  upgrade, so the warning can be hidden. Show different builds of one series, but do not warn:
-  their numbers cannot show which one has more fixes. Never count **unknown** as a match.
-- **Keep a short list of known problems that affect EasyDC features**, with the affected
+- **Keep a short list of known Samba problems that affect EasyDC features**, with the affected
   versions, what goes wrong, what to do and a source. Add one only after reproducing it, or
   when Samba's code clearly shows the fix. For a distribution's package, say it may be
   affected and the distribution may have fixed it. Never fail the check for one. Start after
   the 0.7.4 tests, perhaps with the permissions new files in a GPO inherit, if reproduced.
-- **General update advice:** install the distribution's latest Samba updates. Anyone who built
-  Samba themselves needs the latest release of a series Samba still supports. Link to Samba's
-  security page. EasyDC does not go online to check.
+  The CI DC from 0.7.6 can reproduce them.
 
 ## 0.8.0: SYSVOL drift detection, then GPO settings
 
