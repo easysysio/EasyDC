@@ -144,7 +144,8 @@ impl HealthReport {
 
 /// Every check's id, for what may be hidden. A test keeps it in step with
 /// the checks themselves.
-pub const CHECK_IDS: [&str; 19] = [
+pub const CHECK_IDS: [&str; 20] = [
+    "own_dc",
     "clock_skew",
     "functional_levels",
     "fsmo_roles",
@@ -1510,6 +1511,24 @@ fn judge_pre_windows_2000(c: CheckResult, sids: &[String], unread: usize) -> Che
     }
 }
 
+/// The server's own DC answered, or another was used for these checks.
+fn judge_own_dc(server: &Server, fallback: Option<&crate::failover::Fallback>) -> CheckResult {
+    let c = CheckResult::new("own_dc", "Domain", "The server's domain controller");
+    let host = host_of(&server.ldap_url).unwrap_or_else(|| server.ldap_url.clone());
+    match fallback {
+        None => c.set(PASS, format!("{host} answered")),
+        Some(f) => {
+            let c = c.set(FAIL, format!("{host} is not answering, so these checks ran on {}", f.using));
+            let c = if f.reason.is_empty() { c } else { c.line(f.reason.clone()) };
+            c.fix(format!(
+                "Check that {host} is on and Samba runs there: systemctl status samba-ad-dc. \
+                 Until then, EasyDC uses {} for every page and change.",
+                f.using
+            ))
+        }
+    }
+}
+
 // ── driver ────────────────────────────────────────────────────────────────────
 
 /// Run the full battery against one server. Errors reaching the directory at
@@ -1517,6 +1536,9 @@ fn judge_pre_windows_2000(c: CheckResult, sids: &[String], unread: usize) -> Che
 pub async fn run(server: &Server) -> LdapResult<HealthReport> {
     let started = std::time::Instant::now();
     let (mut conn, base_dn) = ldap::open(server).await?;
+    let fallback = conn
+        .fallback()
+        .and_then(|_| crate::failover::status(server.id, &host_of(&server.ldap_url).unwrap_or_default()));
 
     let config_dn = match read_one(&mut conn, "", vec!["configurationNamingContext"]).await {
         Ok(e) => {
@@ -1549,6 +1571,7 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
     };
 
     let checks = vec![
+        judge_own_dc(server, fallback.as_ref()),
         check_clock_skew(&mut conn).await,
         check_dc_inventory(&ctx).await,
         check_fsmo(&mut conn, &ctx).await,
@@ -1754,6 +1777,30 @@ mod password_tests {
     use super::*;
     use crate::remediate::PasswordFlagScan;
     use std::collections::HashMap;
+
+    #[test]
+    fn the_servers_own_dc() {
+        let server = Server {
+            id: 1,
+            name: "LAB".into(),
+            ldap_url: "ldaps://dc1.lab.test:636".into(),
+            bind_dn: "CN=Administrator,CN=Users,DC=lab,DC=test".into(),
+            bind_password: "x".into(),
+            skip_tls: false,
+        };
+        let c = judge_own_dc(&server, None);
+        assert_eq!((c.status, c.summary.as_str()), (PASS, "dc1.lab.test answered"));
+
+        let f = crate::failover::Fallback {
+            down: "dc1.lab.test".into(),
+            using: "dc2.lab.test".into(),
+            reason: "Connection failed: dc1.lab.test turned the connection away on port 636.".into(),
+        };
+        let c = judge_own_dc(&server, Some(&f));
+        assert_eq!(c.status, FAIL);
+        assert_eq!(c.summary, "dc1.lab.test is not answering, so these checks ran on dc2.lab.test");
+        assert!(c.detail[0].contains("turned the connection away"));
+    }
 
     fn check(id: &'static str) -> CheckResult {
         CheckResult::new(id, "Security", "A check")

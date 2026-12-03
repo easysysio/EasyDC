@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+use crate::failover;
 use crate::models::Server;
 
 pub type LdapResult<T> = Result<T, String>;
@@ -188,6 +189,13 @@ pub(crate) const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// How long EasyDC waits to connect to a DC.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long EasyDC waits for the server's DC when it did not answer a minute
+/// ago, so each retry holds a page up only briefly.
+const RETRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long EasyDC waits for each of the domain's other DCs.
+const FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// An LDAP error in words. A timeout says what it means for the person
 /// waiting: the change may still be made once the DC gets to it.
 pub(crate) fn ldap_err(e: ldap3::LdapError) -> String {
@@ -246,7 +254,7 @@ fn dc_text(text: &str) -> &str {
 }
 
 /// The host and port an LDAP URL points at, for messages.
-fn url_place(url: &str) -> (String, u16) {
+pub(crate) fn url_place(url: &str) -> (String, u16) {
     let (scheme, rest) = url.split_once("://").unwrap_or(("ldap", url));
     let hostport = rest.split(['/', '?']).next().unwrap_or("");
     let default = if scheme.eq_ignore_ascii_case("ldaps") { 636 } else { 389 };
@@ -314,6 +322,45 @@ pub async fn connect_and_bind(server: &Server) -> LdapResult<ldap3::Ldap> {
     connect_url(server, &server.ldap_url, None).await
 }
 
+/// The DC could not be reached at all: nothing answered, or there is no way
+/// to it. Only then does EasyDC try another DC. A certificate EasyDC does not
+/// trust, or a wrong port, is a setting to fix, not a DC that is down.
+fn unreachable(e: &ldap3::LdapError) -> bool {
+    use std::io::ErrorKind;
+    match e {
+        ldap3::LdapError::Timeout { .. } => true,
+        ldap3::LdapError::Io { source } => {
+            matches!(
+                source.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::TimedOut
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+            ) || source.to_string().contains("lookup address")
+        }
+        _ => false,
+    }
+}
+
+/// [`connect_only`], saying whether the DC could not be reached at all.
+async fn connect_checked(
+    server: &Server,
+    url: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<ldap3::Ldap, (bool, String)> {
+    let wait = timeout.unwrap_or(CONNECT_TIMEOUT);
+    let settings = LdapConnSettings::new().set_no_tls_verify(server.skip_tls).set_conn_timeout(wait);
+    match LdapConnAsync::with_settings(settings, url).await {
+        Ok((conn, ldap)) => {
+            ldap3::drive!(conn);
+            Ok(ldap)
+        }
+        Err(e) => Err((unreachable(&e), connect_failed(url, wait, e))),
+    }
+}
+
 /// Bind to `url` with the server's account and TLS setting: how EasyDC reaches
 /// the domain's other DCs. A timeout keeps an unreachable DC from stalling a
 /// page.
@@ -323,13 +370,7 @@ async fn connect_only(
     url: &str,
     timeout: Option<std::time::Duration>,
 ) -> LdapResult<ldap3::Ldap> {
-    let wait = timeout.unwrap_or(CONNECT_TIMEOUT);
-    let settings = LdapConnSettings::new().set_no_tls_verify(server.skip_tls).set_conn_timeout(wait);
-    let (conn, ldap) = LdapConnAsync::with_settings(settings, url)
-        .await
-        .map_err(|e| connect_failed(url, wait, e))?;
-    ldap3::drive!(conn);
-    Ok(ldap)
+    connect_checked(server, url, timeout).await.map_err(|(_, e)| e)
 }
 
 pub async fn connect_url(
@@ -337,7 +378,12 @@ pub async fn connect_url(
     url: &str,
     timeout: Option<std::time::Duration>,
 ) -> LdapResult<ldap3::Ldap> {
-    let mut ldap = connect_only(server, url, timeout).await?;
+    let ldap = connect_only(server, url, timeout).await?;
+    sign_in(server, ldap, url).await
+}
+
+/// Sign in with the server's bind account on a connection to `url`.
+async fn sign_in(server: &Server, mut ldap: ldap3::Ldap, url: &str) -> LdapResult<ldap3::Ldap> {
     ldap.with_timeout(OP_TIMEOUT).simple_bind(&server.bind_dn, &server.bind_password)
         .await
         .map_err(|e| bind_failed(url, e))?
@@ -444,18 +490,20 @@ pub async fn check_domain_password(server: &Server, username: &str, password: &s
     }
     let (mut ldap, base_dn) = open(server).await.map_err(DomainSignIn::Unavailable)?;
     let found = find_domain_user(&mut ldap, &base_dn, username).await;
+    // The DC that found them, which is another one while the server's own is down.
+    let url = ldap.url(server);
     drop(ldap);
     let user = match found {
         Ok(Some(u)) => u,
         Ok(None) => return Err(DomainSignIn::Refused),
         Err(e) => return Err(DomainSignIn::Unavailable(e)),
     };
-    let mut as_user = connect_only(server, &server.ldap_url, None).await.map_err(DomainSignIn::Unavailable)?;
+    let mut as_user = connect_only(server, &url, None).await.map_err(DomainSignIn::Unavailable)?;
     let result = as_user
         .with_timeout(OP_TIMEOUT)
         .simple_bind(&user.dn, password)
         .await
-        .map_err(|e| DomainSignIn::Unavailable(bind_failed(&server.ldap_url, e)))?;
+        .map_err(|e| DomainSignIn::Unavailable(bind_failed(&url, e)))?;
     let _ = as_user.unbind().await;
     match result.rc {
         0 => Ok(user),
@@ -543,23 +591,117 @@ pub async fn open_after(server: &Server, earlier: Option<&str>) -> LdapResult<(C
 /// A signed-in connection to the server's DC, with the domain's base DN.
 /// A connection made for an earlier page is used again when there is one:
 /// each new one costs a TLS handshake and a sign-in.
+///
+/// When the server's DC cannot be reached, another of the domain's DCs is
+/// used instead (see [`crate::failover`]).
 pub async fn open(server: &Server) -> LdapResult<(Conn, String)> {
     let key = pool::key(server);
-    while let Some((mut ldap, born)) = pool::take(&key) {
+    while let Some((mut ldap, born, on)) = pool::take(&key) {
+        // A connection to another DC is used only while the server's own is
+        // passed over. After that, the server's own DC is tried again.
+        if on.is_some() && !failover::down_recently(server.id) {
+            continue;
+        }
         // Reading the base DN again also shows the DC still answers on it.
         if let Ok(base_dn) = reused_base_dn(&mut ldap).await {
-            return Ok((Conn { ldap: Some(ldap), key, born }, base_dn));
+            if on.is_none() {
+                failover::mark_up(server.id);
+            }
+            return Ok((Conn { ldap: Some(ldap), key, born, on }, base_dn));
         }
     }
-    open_new(server).await
+    open_any(server).await
 }
 
 /// [`open`] with a new connection and sign-in, for testing a server's
 /// settings: a kept connection would pass even after its password changed.
+/// Only the server's own DC.
 pub async fn open_new(server: &Server) -> LdapResult<(Conn, String)> {
     let mut ldap = connect_and_bind(server).await?;
     let base_dn = get_base_dn(&mut ldap).await?;
-    Ok((Conn { ldap: Some(ldap), key: pool::key(server), born: std::time::Instant::now() }, base_dn))
+    Ok((Conn::new(server, ldap, None), base_dn))
+}
+
+/// A new connection to the server's DC, or to another of the domain's DCs
+/// when the server's own cannot be reached.
+async fn open_any(server: &Server) -> LdapResult<(Conn, String)> {
+    let id = server.id;
+    let url = &server.ldap_url;
+    let hosts = if id > 0 { failover::candidates(id).await } else { Vec::new() };
+    // A DC that did not answer in the last minute is passed over, so each
+    // page does not wait for it, as long as there is another to use.
+    let skipped = if hosts.is_empty() { None } else { failover::down_reason(id) };
+    let reason = match skipped {
+        Some(reason) => reason,
+        None => {
+            // Tried again after a minute, it gets a short wait.
+            let wait = failover::was_down(id).then_some(RETRY_TIMEOUT);
+            match connect_checked(server, url, wait).await {
+                Ok(ldap) => {
+                    let mut ldap = sign_in(server, ldap, url).await?;
+                    let base_dn = get_base_dn(&mut ldap).await?;
+                    failover::mark_up(id);
+                    if id > 0 && failover::needs_refresh(id) {
+                        refresh_dcs(&mut ldap, id, &base_dn).await;
+                    }
+                    return Ok((Conn::new(server, ldap, None), base_dn));
+                }
+                // A setting to fix, such as a certificate: another DC is no answer.
+                Err((false, e)) => return Err(e),
+                Err((true, e)) => {
+                    if id > 0 {
+                        failover::mark_down(id, &e);
+                    }
+                    e
+                }
+            }
+        }
+    };
+    let mut tried = Vec::new();
+    for host in hosts {
+        let Some(other) = crate::replication::url_for_host(url, &host) else { continue };
+        // The password has not been sent yet, so any failure here moves on.
+        let ldap = match connect_checked(server, &other, Some(FALLBACK_TIMEOUT)).await {
+            Ok(ldap) => ldap,
+            Err((_, e)) => {
+                tried.push(e);
+                continue;
+            }
+        };
+        // Now it is. If this DC refuses it, stop: a wrong password tried on
+        // every DC could lock the bind account out.
+        let fail = |e: String| format!("{reason} EasyDC tried {host} instead: {e}");
+        let mut ldap = sign_in(server, ldap, &other).await.map_err(fail)?;
+        let base_dn = get_base_dn(&mut ldap).await.map_err(fail)?;
+        failover::mark_using(id, &host);
+        return Ok((Conn::new(server, ldap, Some(host)), base_dn));
+    }
+    failover::mark_none(id);
+    if tried.is_empty() {
+        return Err(reason);
+    }
+    Err(format!("{reason} EasyDC also tried the domain's other DCs, and none answered. {}", tried.join(" ")))
+}
+
+/// Read the server's DC's own name and the domain's writable DCs, for
+/// [`crate::failover`]. Read-only DCs are left out: EasyDC makes changes. A
+/// failure keeps the list EasyDC has.
+async fn refresh_dcs(ldap: &mut ldap3::Ldap, id: i64, base_dn: &str) {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let own = match ldap.with_timeout(WAIT).search("", Scope::Base, "(objectClass=*)", vec!["dnsHostName"]).await {
+        Ok(r) => match r.success() {
+            Ok((entries, _)) => entries.into_iter().next().map(SearchEntry::construct).map(|e| attr(&e, "dnsHostName")),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+    let Some(own) = own.filter(|o| !o.is_empty()) else { return };
+    // SERVER_TRUST_ACCOUNT (8192): a writable DC.
+    let filter = "(&(objectClass=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))";
+    let Ok(found) = ldap.with_timeout(WAIT).search(base_dn, Scope::Subtree, filter, vec!["dNSHostName"]).await else { return };
+    let Ok((entries, _)) = found.success() else { return };
+    let dcs: Vec<String> = entries.into_iter().map(SearchEntry::construct).map(|e| attr(&e, "dNSHostName")).collect();
+    failover::remember(id, &own, &dcs).await;
 }
 
 /// [`get_base_dn`] on a kept connection, with a short limit: one the DC has
@@ -587,6 +729,27 @@ pub struct Conn {
     ldap: Option<ldap3::Ldap>,
     key: pool::Key,
     born: std::time::Instant,
+    /// Another DC, used because the server's own did not answer.
+    on: Option<String>,
+}
+
+impl Conn {
+    fn new(server: &Server, ldap: ldap3::Ldap, on: Option<String>) -> Self {
+        Conn { ldap: Some(ldap), key: pool::key(server), born: std::time::Instant::now(), on }
+    }
+
+    /// The DC in use instead of the server's own, if any.
+    pub fn fallback(&self) -> Option<&str> {
+        self.on.as_deref()
+    }
+
+    /// The LDAP URL this connection is on.
+    pub fn url(&self, server: &Server) -> String {
+        self.on
+            .as_deref()
+            .and_then(|host| crate::replication::url_for_host(&server.ldap_url, host))
+            .unwrap_or_else(|| server.ldap_url.clone())
+    }
 }
 
 impl std::ops::Deref for Conn {
@@ -605,7 +768,7 @@ impl std::ops::DerefMut for Conn {
 impl Drop for Conn {
     fn drop(&mut self) {
         if let Some(ldap) = self.ldap.take() {
-            pool::give_back(std::mem::take(&mut self.key), ldap, self.born);
+            pool::give_back(std::mem::take(&mut self.key), ldap, self.born, self.on.take());
         }
     }
 }
@@ -643,6 +806,8 @@ mod pool {
         ldap: ldap3::Ldap,
         born: Instant,
         since: Instant,
+        /// Another DC, used because the server's own did not answer.
+        on: Option<String>,
     }
 
     static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
@@ -652,7 +817,7 @@ mod pool {
     }
 
     /// The most recently used kept connection for this key, if any.
-    pub fn take(key: &Key) -> Option<(ldap3::Ldap, Instant)> {
+    pub fn take(key: &Key) -> Option<(ldap3::Ldap, Instant, Option<String>)> {
         let mut kept = KEPT.lock().ok()?;
         kept.retain(|k| fresh(k.born, k.since));
         let at = kept.iter().rposition(|k| &k.key == key)?;
@@ -660,10 +825,10 @@ mod pool {
         if k.ldap.is_closed() {
             return None;
         }
-        Some((k.ldap, k.born))
+        Some((k.ldap, k.born, k.on))
     }
 
-    pub fn give_back(key: Key, mut ldap: ldap3::Ldap, born: Instant) {
+    pub fn give_back(key: Key, mut ldap: ldap3::Ldap, born: Instant, on: Option<String>) {
         if key.0 == 0 || !fresh(born, Instant::now()) || ldap.is_closed() {
             return;
         }
@@ -672,7 +837,7 @@ mod pool {
         if kept.iter().filter(|k| k.key == key).count() >= PER_SERVER {
             return;
         }
-        kept.push(Kept { key, ldap, born, since: Instant::now() });
+        kept.push(Kept { key, ldap, born, since: Instant::now(), on });
     }
 
     #[cfg(test)]
@@ -6613,5 +6778,60 @@ mod gpo_link_tests {
         assert_eq!(links_to([linked("OU=A,DC=example,DC=test", "A", &off)], GPO, false)[0].link_status, "Disabled");
         let other = "[LDAP://CN={OTHER},CN=Policies,CN=System,DC=example,DC=test;0]";
         assert!(links_to([linked("OU=A,DC=example,DC=test", "A", other)], GPO, false).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    fn server(id: i64, url: &str) -> Server {
+        Server {
+            id,
+            name: "LAB".into(),
+            ldap_url: url.into(),
+            bind_dn: "CN=Administrator,CN=Users,DC=lab,DC=test".into(),
+            bind_password: "x".into(),
+            skip_tls: false,
+        }
+    }
+
+    #[test]
+    fn only_a_dc_that_cannot_be_reached_is_passed_over() {
+        use std::io::{Error, ErrorKind};
+        let io = |kind| ldap3::LdapError::Io { source: Error::from(kind) };
+        assert!(unreachable(&io(ErrorKind::ConnectionRefused)));
+        assert!(unreachable(&io(ErrorKind::HostUnreachable)));
+        assert!(unreachable(&io(ErrorKind::TimedOut)));
+        assert!(!unreachable(&io(ErrorKind::InvalidData)), "an answer EasyDC did not expect is a setting to fix");
+        assert!(!unreachable(&io(ErrorKind::PermissionDenied)));
+    }
+
+    /// Nothing listens on port 1, so the server's DC and the other DC both
+    /// turn the connection away. No password is ever sent.
+    #[tokio::test]
+    async fn when_no_dc_answers_both_are_named() {
+        let s = server(9301, "ldap://127.0.0.1:1");
+        failover::remember(9301, "dc1.lab.test", &["localhost".into()]).await;
+        let Err(e) = open(&s).await else { panic!("nothing listens there") };
+        assert!(e.contains("127.0.0.1 turned the connection away"), "{e}");
+        assert!(e.contains("also tried the domain's other DCs"), "{e}");
+        assert!(e.contains("localhost turned the connection away"), "{e}");
+        assert!(failover::down_recently(9301));
+        assert_eq!(failover::using(9301), None);
+
+        // Within the minute, the server's DC is passed over: the error gives
+        // the earlier reason, and only the other DC is tried.
+        failover::mark_down(9301, "The earlier reason.");
+        let Err(again) = open(&s).await else { panic!("nothing listens there") };
+        assert!(again.starts_with("The earlier reason. EasyDC also tried"), "{again}");
+        assert!(!again.contains("127.0.0.1"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn without_other_dcs_the_error_is_unchanged() {
+        let s = server(9302, "ldap://127.0.0.1:1");
+        let Err(e) = open(&s).await else { panic!("nothing listens there") };
+        assert!(e.contains("turned the connection away") && !e.contains("other DCs"), "{e}");
     }
 }

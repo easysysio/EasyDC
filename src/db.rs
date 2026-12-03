@@ -174,6 +174,19 @@ pub async fn init_tables(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // The domain's DCs, as each server's own DC last named them, for using
+    // another when it does not answer. `own` marks the server's own DC.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS server_dcs (
+            server_id INTEGER NOT NULL,
+            host      TEXT NOT NULL,
+            own       INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (server_id, host)
+        )",
+    )
+    .execute(pool)
+    .await?;
+
     Ok(())
 }
 
@@ -538,9 +551,16 @@ pub async fn log_action(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let (result_str, detail): (&str, Option<String>) = match result {
-        Ok(()) => ("success", None),
-        Err(e) => ("failure", Some(e.clone())),
+    // While another DC is in use, say which: the change was made there.
+    // EasyDC's own server settings are not made on any DC.
+    let on = server_id
+        .filter(|_| !action.starts_with("server."))
+        .and_then(crate::failover::using)
+        .map(|host| format!("EasyDC was using {host}, because the server's own DC did not answer."));
+    let (result_str, detail): (&str, Option<String>) = match (result, on) {
+        (Ok(()), on) => ("success", on),
+        (Err(e), None) => ("failure", Some(e.clone())),
+        (Err(e), Some(on)) => ("failure", Some(format!("{e} {on}"))),
     };
     let _ = sqlx::query(
         "INSERT INTO audit_log (ts, actor, action, target, server_id, result, detail)
@@ -1175,6 +1195,28 @@ mod tests {
         assert_eq!(last.last().unwrap().target, "Finance");
         // A % or _ is an ordinary character, not a wildcard.
         assert_eq!(search_audit(&pool, "%", false, 100, 0).await.unwrap().1, 0);
+    }
+
+    #[tokio::test]
+    async fn the_audit_log_says_when_another_dc_was_used() {
+        let pool = pool().await;
+        crate::failover::mark_down(9201, "refused");
+        crate::failover::mark_using(9201, "dc2.lab.test");
+        log_action(&pool, "alice", "user.disable", "bob", Some(9201), &Ok(())).await;
+        log_action(&pool, "alice", "user.enable", "bob", Some(9201), &Err("No such user".into())).await;
+        log_action(&pool, "alice", "server.update", "LAB", Some(9201), &Ok(())).await;
+        crate::failover::mark_up(9201);
+        log_action(&pool, "alice", "user.enable", "carol", Some(9201), &Ok(())).await;
+
+        let (rows, _) = search_audit(&pool, "", false, 10, 0).await.unwrap();
+        let detail = |target: &str, action: &str| {
+            rows.iter().find(|e| e.target == target && e.action == action).unwrap().detail.clone()
+        };
+        let on = "EasyDC was using dc2.lab.test, because the server's own DC did not answer.";
+        assert_eq!(detail("bob", "user.disable").as_deref(), Some(on));
+        assert_eq!(detail("bob", "user.enable"), Some(format!("No such user {on}")));
+        assert_eq!(detail("LAB", "server.update"), None, "EasyDC's own settings are on no DC");
+        assert_eq!(detail("carol", "user.enable"), None, "back on the server's own DC");
     }
 
     async fn add(pool: &SqlitePool, name: &str) {

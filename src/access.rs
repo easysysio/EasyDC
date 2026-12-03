@@ -227,6 +227,13 @@ pub fn current() -> Access {
 pub fn render(tera: &tera::Tera, name: &str, ctx: &tera::Context) -> String {
     let mut ctx = ctx.clone();
     ctx.insert("access", &current().view());
+    // A server's page says when EasyDC is using another of its DCs.
+    if let Some(server) = ctx.get("server")
+        && let (Some(id), Some(url)) = (server.get("id").and_then(|v| v.as_i64()), server.get("ldap_url").and_then(|v| v.as_str()))
+        && let Some(f) = crate::failover::status(id, &crate::ldap::url_place(url).0)
+    {
+        ctx.insert("fallback", &serde_json::json!({ "message": f.message(), "reason": f.reason }));
+    }
     tera.render(name, &ctx).unwrap_or_default()
 }
 

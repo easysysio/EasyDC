@@ -5,7 +5,8 @@ reports each one as **passed**, **warning**, **failed** or **skipped**, with an 
 and a hint for what to do about it.
 
 It is **read-only**: every check runs over the same LDAP connection EasyDC already uses,
-and nothing is written to the directory. Opening the page runs it; **Check again** at the top
+and nothing is written to the directory. When the server's own DC is down and EasyDC uses
+another, the checks run on that one, and *The server's domain controller* fails. Opening the page runs it; **Check again** at the top
 runs it again. The server's Overview runs it too, and lists warnings and failures under
 *Needs attention*.
 
@@ -13,6 +14,7 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 
 | Area | Check | Warns / fails when |
 |---|---|---|
+| **Domain** | The server's domain controller | The DC in the server's LDAP URL does not answer, so EasyDC used another of the domain's DCs (fail). The other checks then ran on that DC |
 | **Time** | Clock skew | The DC's clock differs from EasyDC's host by **60 s** (warn) or **300 s**, the Kerberos limit (fail) |
 | **Domain** | Domain controllers | Only one DC (no redundancy), or a DC with no `dNSHostName` |
 | **Domain** | FSMO role holders | Any of the five roles has no owner, or points at a DC object that no longer exists |

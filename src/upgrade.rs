@@ -15,8 +15,9 @@ use sqlx::{sqlite::SqlitePool, AssertSqlSafe};
 
 use crate::health::civil_from_days;
 
-/// The version of EasyDC's tables. 1 is the tables of EasyDC 0.7.5.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The version of EasyDC's tables. 1 is the tables of EasyDC 0.7.5; 2 adds
+/// `server_dcs`, the domain's DCs for using another when one is down.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Where copies are kept, next to easydc.db.
 pub const COPY_DIR: &str = "db-backups";
@@ -339,6 +340,7 @@ mod tests {
             "audit_log(id,ts,actor,action,target,server_id,result,detail)",
             "health_hidden(server_id,check_id,fingerprint,reason,hidden_by,hidden_at)",
             "permissions(username,area,level)",
+            "server_dcs(server_id,host,own)",
             "servers(id,name,ldap_url,bind_dn,bind_password,skip_tls)",
             "sessions(id,token,created_at,username,last_seen)",
             "sign_in_challenges(token,username,created_at)",
@@ -349,7 +351,7 @@ mod tests {
         ];
         assert_eq!(
             (SCHEMA_VERSION, found.iter().map(String::as_str).collect::<Vec<_>>()),
-            (1, tables.to_vec()),
+            (2, tables.to_vec()),
             "the tables changed: raise SCHEMA_VERSION, then update this list"
         );
     }

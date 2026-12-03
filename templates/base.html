@@ -434,6 +434,15 @@
                 </div>
             </header>
             <main id="main" tabindex="-1" class="{% block container_class %}container{% endblock %} app-content">
+                {% if fallback %}
+                <div class="alert alert-warning d-flex align-items-start" role="status">
+                    <i class="bi bi-exclamation-triangle me-2"></i>
+                    <div>
+                        <strong>{{ fallback.message }}</strong> Changes are made there, and reach the other DCs as they replicate. EasyDC tries the server's own DC again every minute.
+                        {% if fallback.reason %}<div class="small mt-1">{{ fallback.reason }}</div>{% endif %}
+                    </div>
+                </div>
+                {% endif %}
                 <div id="easydcNotice"></div>
                 {% block content %}{% endblock %}
             </main>

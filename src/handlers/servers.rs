@@ -486,6 +486,9 @@ async fn edit_server(pool: &sqlx::SqlitePool, actor: &str, id: i64, form: &Updat
     let ok = res.is_ok();
     let result = res.map(|_| ()).map_err(|e| e.to_string());
     db::log_action(pool, actor, "server.update", &form.name, Some(id), &result).await;
+    if ok && !old.ldap_url.trim().eq_ignore_ascii_case(form.ldap_url.trim()) {
+        crate::failover::forget(pool, id).await;
+    }
     if ok { Edited::Saved } else { Edited::Failed }
 }
 
@@ -513,6 +516,7 @@ pub async fn delete_server(
         .await;
     if res.is_ok() {
         let _ = db::show_finding(&state.db, id, None).await;
+        crate::failover::forget(&state.db, id).await;
     }
 
     let result = res.map(|_| ()).map_err(|e| e.to_string());

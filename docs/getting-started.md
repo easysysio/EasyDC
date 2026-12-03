@@ -45,6 +45,29 @@ To change a server later, edit it from the Servers page. Leaving **Bind Password
 the stored one, unless you change the **LDAP URL** or turn on **Skip TLS verification**. Then
 type the password again: EasyDC sends the stored one only to the address it was saved for.
 
+### When the server's DC is down
+
+EasyDC remembers the domain's other writable DCs, as the directory lists them. When the DC
+in a server's LDAP URL cannot be reached, because it is off, Samba is stopped, or there is
+no network path to it, EasyDC uses one of the others, with the same bind account, TLS
+setting and port. Every page of that server then says so, for example *dc1.example.com is
+not answering, so EasyDC is using dc2.example.com*. Domain accounts can still sign in to
+EasyDC.
+
+- Changes are made on the DC in use and reach the others as they replicate. While another
+  DC is in use, the audit log says which one.
+- EasyDC tries the server's own DC again every minute, and goes back to it as soon as it
+  answers.
+- The health check fails *The server's domain controller* until it answers again.
+- EasyDC learns the list while the server's own DC answers, so it needs to have reached
+  that DC at least once. Changing the LDAP URL forgets the list.
+- Only an unreachable DC is passed over. A wrong bind password, a certificate this machine
+  does not trust, or a wrong port is shown as an error, and EasyDC tries no other DC: the
+  same password on every DC could lock the bind account out.
+- Samba makes its own certificate on each DC. With **Skip TLS Verify** off, the EasyDC
+  machine has to trust each DC's certificate, not just the one in the LDAP URL. If it
+  trusts only that one, the other DC's certificate error is shown.
+
 ## Find your way around
 
 Opening a server shows its **Overview**: how many users, groups, computers and DCs it has,

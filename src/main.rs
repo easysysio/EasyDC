@@ -5,6 +5,7 @@ mod auth;
 mod db;
 mod dc_removal;
 mod delegation;
+mod failover;
 mod fsmo;
 mod handlers;
 mod health;
@@ -107,6 +108,7 @@ async fn main() {
             std::process::exit(1);
         }
     }
+    failover::init(pool.clone());
 
     let mut tera = Tera::default();
     // Collect all templates first, then register them together so template

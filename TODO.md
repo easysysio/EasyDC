@@ -49,6 +49,8 @@ cannot even sign in to EasyDC, just when the admin needs it most.
   and in the docs. The DC pages that reach other DCs already have the same limit.
 - **Test on LAB**, which has two DCs: stop Samba on the server's DC, then load pages, sign in
   as a domain user, make a change, and start Samba again.
+- **Built**, waiting for the LAB test. Unit tests cover the list, the order DCs are tried in,
+  forgetting it, the audit note, the health check and a run where no DC answers.
 
 ### CI and the release
 
