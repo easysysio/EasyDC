@@ -9,9 +9,52 @@ MS-ADTS to learn what is written, but do not copy its code. Some of these ideas 
 SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
 (Apache-2.0): use their docs, not their code or text.
 
+## 0.7.7: certificates, and what 0.7.6 left
+
+The LDAPS health check reads the certificate of one DC, the one in the server's LDAP URL, and
+only when EasyDC can already connect. An expired certificate should be named as the reason
+wherever it stops something, and every DC EasyDC may use should be checked.
+
+### Certificates
+
+- **Say when a DC's certificate has expired.** With Skip TLS verification off, an expired
+  certificate makes the connection fail before the health check runs, so every page of the
+  server, Health included, says "this machine does not trust the certificate of {host}, or it
+  does not match that name". When the certificate has expired, say that it expired and on
+  which date, and how to replace it (`/var/lib/samba/private/tls/`, then restart samba). Do
+  the same for a certificate that is not valid yet, which a wrong clock gives. Still try no
+  other DC: it is a setting to fix. Reproduce it on the CI DC with an expired certificate.
+- **Check every DC's certificate**, not just the one in the server's LDAP URL: since 0.7.6
+  EasyDC may use any writable DC when its own does not answer. One line per DC, warning 30
+  days before a certificate expires and failing when one has. A DC that cannot be reached is
+  named, but does not fail this check: the DC checks report it.
+- **Read the certificate on the server's own port.** The check always reads port 636,
+  whatever the LDAP URL says. Use the URL's port for an `ldaps://` URL.
+- **Warn before EasyDC's own HTTPS certificate expires.** A generated certificate renews
+  itself 30 days before it expires, but an uploaded one only shows its expiry on the Settings
+  page. Tell admins on the Overview when it expires within 30 days or has expired, as the
+  two-factor notice does.
+
+### DNS
+
+- **A name Samba tombstoned.** When a name's last record is removed through DNS (scavenging,
+  `samba-tool dns delete`), Samba keeps the name with `dNSTombstoned=TRUE`. EasyDC's record
+  list skips such names, and adding a record to one adds it beside the tombstone without
+  clearing the flag, so the new record may not be listed. Reproduce it on the CI DC with
+  `samba-tool dns delete`, then clear the flag and the tombstone when adding.
+
+### Code
+
+- **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
+  file.
+- **The last inline styles.** 25 are left; move them into the stylesheet.
+- **Name the group an admin was put in.** The admin guard names the first powerful group it
+  finds, so a member of Domain Admins shows as "is in Administrators" (true, through nesting,
+  but less clear). Prefer a group the account is directly in.
+
 ## 0.7.6: another DC when one is down, and the small items
 
-Ready to release. The Code items at the end are not done, and wait for a later version.
+Ready to release. The tombstoned DNS name and the Code items moved to 0.7.7.
 
 The small items from 0.7.x, and EasyDC keeps working when the server's DC is down. Copy the
 database first: remembering the domain's DCs is a database change.
@@ -106,11 +149,6 @@ without a reverse zone, each checked with `dig` on both DCs; and the records the
 marked in `lab.test`, with an unconfirmed change refused. LAB now has the reverse zone
 `7.168.192.in-addr.arpa` from that test.
 
-- **A name Samba tombstoned.** When a name's last record is removed through DNS (scavenging,
-  `samba-tool dns delete`), Samba keeps the name with `dNSTombstoned=TRUE`. EasyDC's record
-  list skips such names, and adding a record to one adds it beside the tombstone without
-  clearing the flag, so the new record may not be listed. Reproduce it on the CI DC with
-  `samba-tool dns delete`, then clear the flag and the tombstone when adding.
 - **Offer a PTR record** with a new A or AAAA record, when a matching reverse zone exists. Use
   the most specific zone, and never change an existing PTR. If the PTR fails, keep the new
   record and say so.
@@ -118,15 +156,6 @@ marked in `lab.test`, with an unconfirmed change refused. LAB now has the revers
   `<GUID>._msdcs` records, or a zone's SOA and NS. Today only whole system zones are
   protected. Work out which records they are, not just names starting with `_`, so DKIM,
   DMARC and ACME records stay easy to edit.
-
-### Code
-
-- **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
-  file.
-- **The last inline styles.** 25 are left; move them into the stylesheet.
-- **Name the group an admin was put in.** The admin guard names the first powerful group it
-  finds, so a member of Domain Admins shows as "is in Administrators" (true, through nesting,
-  but less clear). Prefer a group the account is directly in.
 
 ## 0.7.5: the bind password, five security checks, and the old password
 
