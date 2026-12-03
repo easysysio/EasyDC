@@ -11,6 +11,8 @@ SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and 
 
 ## 0.7.6: another DC when one is down, and the small items
 
+Ready to release. The Code items at the end are not done, and wait for a later version.
+
 The small items from 0.7.x, and EasyDC keeps working when the server's DC is down. Copy the
 database first: remembering the domain's DCs is a database change.
 

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-03
+
 ### Added
 - When the DC in a server's LDAP URL cannot be reached, EasyDC uses another of the domain's writable DCs, with the same bind account, TLS setting and port, and every page of that server says so. EasyDC remembers the DCs as the directory lists them, forgets them when the LDAP URL changes, and tries the server's own DC again every minute. Domain accounts can still sign in to EasyDC. While another DC is in use, the audit log says which one, and a new health check, *The server's domain controller*, fails. A wrong bind password, an untrusted certificate or a wrong port is still an error, and no other DC is tried, so a wrong password cannot lock the bind account out on every DC.
 - Before a new version changes EasyDC's database, it copies it into `db-backups/` next to it, readable only by EasyDC's user, and keeps the five newest copies. If the copy fails, EasyDC stops without changing the database and says why. The installation guide explains how to go back to an earlier version with a copy. The database now records the version of its tables, so a copy is made only when they change.
@@ -13,6 +15,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - CI runs EasyDC's changes against real Samba DCs, 4.19, 4.22 and 4.23, and a release runs all of CI before it builds anything.
+
+### Upgrade notes
+- The first start of this version copies EasyDC's database into `db-backups/` next to it, because remembering the domain's DCs changes the database. To go back to 0.7.5, use that copy: the installation guide explains how.
 
 ## [0.7.5] - 2026-12-03
 
