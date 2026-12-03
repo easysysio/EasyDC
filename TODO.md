@@ -54,7 +54,7 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 
 ## 0.7.6: another DC when one is down, and the small items
 
-Ready to release. The tombstoned DNS name and the Code items moved to 0.7.7.
+Released on 2026-12-03. The tombstoned DNS name and the Code items moved to 0.7.7.
 
 The small items from 0.7.x, and EasyDC keeps working when the server's DC is down. Copy the
 database first: remembering the domain's DCs is a database change.
