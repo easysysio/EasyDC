@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Before a new version changes EasyDC's database, it copies it into `db-backups/` next to it, readable only by EasyDC's user, and keeps the five newest copies. If the copy fails, EasyDC stops without changing the database and says why. The installation guide explains how to go back to an earlier version with a copy. The database now records the version of its tables, so a copy is made only when they change.
+
 ## [0.7.5] - 2026-12-03
 
 ### Security

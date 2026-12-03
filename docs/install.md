@@ -116,6 +116,43 @@ To remove EasyDC, `sudo apt remove easydc` or `sudo dnf remove easydc` stops and
 the service. `/var/lib/easydc` and the `easydc` user are kept — they hold your database —
 so delete them yourself if you are removing EasyDC for good.
 
+### Going back to an earlier version
+
+From **0.7.6**, when a new version is about to change the database, EasyDC first copies it
+into `db-backups/` next to it: `/var/lib/easydc/db-backups/` with the packages, and
+`/data/db-backups/` in Docker. If the copy fails, EasyDC stops without changing anything
+and says why. Only EasyDC's user can read the copies, because they hold the bind passwords,
+as the database does. The five newest are kept.
+
+Each copy is named after when it was made and the version it was made for, such as
+`easydc-20261210-091500-before-0.7.6.db`. To go back to the version you had before, stop
+EasyDC, install the older version, and put the copy in place of the database. Anything
+changed since the upgrade, such as accounts, servers and audit log entries, is lost, so
+keep the newer database too.
+
+With the packages, using the older package from its
+[GitHub release](https://github.com/easysysio/EasyDC/releases):
+
+```bash
+sudo systemctl stop easydc
+sudo ls -l /var/lib/easydc/db-backups
+sudo apt install --allow-downgrades ./easydc_0.7.5-1_amd64.deb    # or: sudo dnf downgrade ./easydc-0.7.5-1.x86_64.rpm
+sudo -u easydc cp /var/lib/easydc/easydc.db /var/lib/easydc/easydc-after.db
+sudo -u easydc cp /var/lib/easydc/db-backups/easydc-20261210-091500-before-0.7.6.db /var/lib/easydc/easydc.db
+sudo systemctl start easydc
+```
+
+With Docker Compose:
+
+```bash
+docker compose stop easydc
+docker compose run --rm --entrypoint sh easydc -c 'ls -l db-backups'
+docker compose run --rm --entrypoint sh easydc -c 'cp easydc.db easydc-after.db && cp db-backups/easydc-20261210-091500-before-0.7.6.db easydc.db'
+```
+
+Then set `image:` to the older version, such as `easysysio/easydc:0.7.5`, and run
+`docker compose up -d`.
+
 ### Moving from a manual install
 
 If EasyDC already runs as a service you set up by hand — from the old README recipe, or a
@@ -274,7 +311,8 @@ Then open `https://<host>:3000/` to create the admin account.
   `-v /srv/easydc:/data`.
 - **Upgrading** is pulling the new image and recreating the container:
   `docker compose pull && docker compose up -d`, or `docker pull` and `docker run` again
-  with the same volume. The database is updated on first start, as with the packages.
+  with the same volume. The database is updated on first start, as with the packages,
+  after a copy into `db-backups/` ([going back](#going-back-to-an-earlier-version)).
   With a release's `compose.yaml`, change the version in `image:` first. Use `:0.5`
   instead of `:latest` to get fixes but choose when to move to 0.6.
 - **Another port**: publish a different one, such as `-p 8080:3000`.

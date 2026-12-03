@@ -23,6 +23,7 @@ mod spn;
 mod sysvol;
 mod tls;
 mod totp;
+mod upgrade;
 
 use std::sync::Arc;
 
@@ -86,7 +87,26 @@ async fn main() {
         .await
         .expect("Failed to connect to database");
 
-    db::init_tables(&pool).await.expect("Failed to initialize database");
+    // easydc.db is in the working directory, and so are its copies.
+    let data_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    match upgrade::prepare(&pool, &data_dir).await {
+        Ok(done) => {
+            if let Some(copy) = done.copy {
+                tracing::info!("Copied easydc.db to {} before updating it", copy.display());
+            }
+            if done.newer {
+                tracing::warn!(
+                    "easydc.db was last updated by a newer version of EasyDC. To go back to an older \
+                     version, use the copy of the database made before that upgrade, in {}",
+                    data_dir.join(upgrade::COPY_DIR).display()
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 
     let mut tera = Tera::default();
     // Collect all templates first, then register them together so template
@@ -389,9 +409,16 @@ async fn reset_two_factor(username: &str) -> i32 {
         eprintln!("EasyDC: no easydc.db here. Run this in EasyDC's data folder, as its user.");
         return 1;
     };
-    if let Err(e) = db::init_tables(&pool).await {
-        eprintln!("EasyDC: cannot use easydc.db: {e}");
-        return 1;
+    match upgrade::prepare(&pool, std::path::Path::new(".")).await {
+        Ok(done) => {
+            if let Some(copy) = done.copy {
+                println!("Copied easydc.db to {} before updating it.", copy.display());
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
     }
     if !db::account_exists(&pool, username).await {
         eprintln!("EasyDC: no account named '{username}'.");

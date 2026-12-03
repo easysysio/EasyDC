@@ -19,7 +19,10 @@ database first: remembering the domain's DCs is a database change.
 - **Copy EasyDC's database before an upgrade changes it.** Copy it safely with SQLite (not
   just the file), only when a change is needed, and stop if that fails. Only EasyDC's account
   may read the copies. Keep a few, and document how to go back. Do this before the next
-  database change.
+  database change. **Done:** the database records its version in SQLite's `user_version`,
+  copies go to `db-backups/` (the five newest are kept), and a test fails when the tables
+  change without a new version. Tried with a database from 0.7.4, which still runs on it
+  afterwards.
 
 ### Use another DC when the server's DC does not answer
 

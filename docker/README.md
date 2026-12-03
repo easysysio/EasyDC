@@ -75,7 +75,10 @@ docker compose pull && docker compose up -d
 ```
 
 or `docker pull easysysio/easydc:latest` and run the container again with the same
-volume. The database is updated on first start.
+volume. The database is updated on first start. From 0.7.6, EasyDC first copies it into
+`/data/db-backups/`, readable only by EasyDC, and keeps the five newest copies. To go back
+to an older version with one of them, see
+[the installation guide](https://easydc.easysys.io/install/#going-back-to-an-earlier-version).
 
 ---
 
