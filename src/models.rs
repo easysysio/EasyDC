@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Debug, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 pub struct Server {
     pub id: i64,
     pub name: String,

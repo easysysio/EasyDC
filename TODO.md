@@ -79,6 +79,9 @@ cannot even sign in to EasyDC, just when the admin needs it most.
 
 ### Show each DC's Samba version
 
+**Done.** Tested on LAB (4.19.5 on both DCs) and LAB26 (4.23.6). The warning for different
+series is covered by unit tests only, since no lab domain mixes series.
+
 No version is free of problems, and distributions add fixes without changing the version
 Samba reports: LAB says `4.19.5-Ubuntu`, without Ubuntu's package revision. So do not recommend
 one version, or call a distribution's package out of date because of its number.

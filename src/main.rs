@@ -15,6 +15,7 @@ mod ldap;
 mod level;
 mod models;
 mod remediate;
+mod samba_version;
 mod replication;
 mod reports;
 mod origin;

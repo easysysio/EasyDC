@@ -144,12 +144,13 @@ impl HealthReport {
 
 /// Every check's id, for what may be hidden. A test keeps it in step with
 /// the checks themselves.
-pub const CHECK_IDS: [&str; 20] = [
+pub const CHECK_IDS: [&str; 21] = [
     "own_dc",
     "clock_skew",
     "functional_levels",
     "fsmo_roles",
     "dc_inventory",
+    "samba_versions",
     "dns_srv",
     "replication",
     "ldaps",
@@ -1529,6 +1530,41 @@ fn judge_own_dc(server: &Server, fallback: Option<&crate::failover::Fallback>) -
     }
 }
 
+// ── Samba versions ────────────────────────────────────────────────────────────
+
+/// Each DC's Samba version. Different builds of one series are shown, never
+/// warned about: their numbers cannot show which has more fixes, since
+/// distributions add fixes without changing them. Different series warn,
+/// which is normal during an upgrade, so the warning can be hidden.
+fn judge_samba_versions(versions: &[crate::samba_version::DcVersion]) -> CheckResult {
+    use crate::samba_version as sv;
+    let mut c = CheckResult::new("samba_versions", "Domain", "Samba versions");
+    if versions.is_empty() {
+        return c.skipped("No domain controllers found");
+    }
+    for v in versions {
+        c = c.line(if v.note.is_empty() { format!("{}: {}", v.name, v.label) } else { format!("{}: {}. {}", v.name, v.label, v.note) });
+    }
+    let series = sv::series(versions);
+    let unknown = versions.iter().filter(|v| v.series.is_empty()).count();
+    let advice = format!("{} Samba's security releases: {}", sv::ADVICE, sv::SECURITY_PAGE);
+    match series.as_slice() {
+        [] => c.skipped("No DC gave its Samba version"),
+        [_] if unknown == 0 && versions.len() == 1 => c.set(PASS, format!("Samba {}", versions[0].label)),
+        [one] if unknown == 0 => c.set(PASS, format!("All {} DCs run Samba {one}", versions.len())),
+        [one] => c.set(
+            PASS,
+            format!("The DCs that gave a version run Samba {one}; {} not known", plural(unknown, "DC is", "DCs are")),
+        ),
+        _ => c
+            .set(WARN, format!("The DCs run different Samba series: {}", sv::by_series(versions)))
+            .fix(format!(
+                "This is normal while you upgrade the DCs one at a time: hide this until it changes. Otherwise bring \
+                 them to one series. {advice}"
+            )),
+    }
+}
+
 // ── driver ────────────────────────────────────────────────────────────────────
 
 /// Run the full battery against one server. Errors reaching the directory at
@@ -1574,6 +1610,7 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         judge_own_dc(server, fallback.as_ref()),
         check_clock_skew(&mut conn).await,
         check_dc_inventory(&ctx).await,
+        judge_samba_versions(&crate::samba_version::read(server, &ctx.dcs).await),
         check_fsmo(&mut conn, &ctx).await,
         check_replication(server, &mut conn, &ctx).await,
         check_dns_records(&ctx).await,
@@ -1777,6 +1814,32 @@ mod password_tests {
     use super::*;
     use crate::remediate::PasswordFlagScan;
     use std::collections::HashMap;
+
+    #[test]
+    fn samba_versions() {
+        use crate::samba_version::DcVersion;
+        let v = |name: &str, version: &str| DcVersion::from_root(name, "Samba Team (https://www.samba.org)", version);
+
+        let one = judge_samba_versions(&[v("DC1", "4.19.5-Ubuntu")]);
+        assert_eq!((one.status, one.summary.as_str()), (PASS, "Samba 4.19.5-Ubuntu"));
+
+        let builds = judge_samba_versions(&[v("DC1", "4.19.5-Ubuntu"), v("DC2", "4.19.6")]);
+        assert_eq!((builds.status, builds.summary.as_str()), (PASS, "All 2 DCs run Samba 4.19"));
+        assert_eq!(builds.detail, ["DC1: 4.19.5-Ubuntu", "DC2: 4.19.6"], "both builds are shown");
+
+        let mixed = judge_samba_versions(&[v("DC1", "4.19.5-Ubuntu"), v("DC2", "4.23.6")]);
+        assert_eq!((mixed.status, mixed.summary.as_str()), (WARN, "The DCs run different Samba series: 4.19 on DC1, 4.23 on DC2"));
+        assert!(mixed.remediation.unwrap().contains("security.html"));
+
+        // An unknown DC is not counted as matching.
+        let down = DcVersion::from_root("DC2", "", "");
+        let partly = judge_samba_versions(&[v("DC1", "4.19.5-Ubuntu"), down.clone()]);
+        assert_eq!(partly.status, PASS);
+        assert_eq!(partly.summary, "The DCs that gave a version run Samba 4.19; 1 DC is not known");
+        assert!(partly.detail[1].starts_with("DC2: unknown. It gives no version"));
+
+        assert_eq!(judge_samba_versions(&[down]).status, SKIP);
+    }
 
     #[test]
     fn the_servers_own_dc() {

@@ -17,7 +17,7 @@ use crate::{
     ldap,
     level,
     models::Server,
-    AppState,
+    samba_version, AppState,
 };
 
 /// After a move, the page says so, but only if it is true when it loads.
@@ -49,16 +49,23 @@ async fn render(state: &AppState, server: &Server, flash_error: Option<String>, 
     ctx.insert("server", server);
     let loaded = async {
         let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
-        let (o, _, p) = fsmo::overview(&mut conn, &base_dn).await?;
+        let (o, infos, p) = fsmo::overview(&mut conn, &base_dn).await?;
         // The rest of the page is still useful if the levels cannot be read.
         let levels = level::read(&mut conn, &p, &o.roles).await.map(|s| s.view());
         drop(conn);
-        Ok::<_, String>((o, levels))
+        let versions = samba_version::read(server, &infos).await;
+        Ok::<_, String>((o, levels, versions))
     }
     .await;
     let mut error = flash_error;
     match loaded {
-        Ok((o, levels)) => {
+        Ok((o, levels, versions)) => {
+            if samba_version::series(&versions).len() > 1 {
+                ctx.insert("mixed_series", &samba_version::by_series(&versions));
+            }
+            ctx.insert("versions", &versions);
+            ctx.insert("samba_advice", samba_version::ADVICE);
+            ctx.insert("samba_security", samba_version::SECURITY_PAGE);
             if let Some(done) = removed_message(&o, moved).or_else(|| done_message(&o, moved)) {
                 ctx.insert("done", &done);
             } else if let Some(note) = pending_message(&o, moved, crate::health::now_unix()) {
@@ -250,7 +257,7 @@ mod tests {
         }
     }
 
-    fn render(o: &Overview) -> String {
+    fn render_with(o: &Overview, extra: impl FnOnce(&mut Context)) -> String {
         let mut t = tera::Tera::new("templates/**/*.html").expect("templates parse");
         t.register_function("app_version", |_: &std::collections::HashMap<String, tera::Value>| Ok(tera::Value::String("test".into())));
         let mut c = Context::new();
@@ -263,7 +270,35 @@ mod tests {
             skip_tls: true,
         });
         c.insert("o", o);
+        extra(&mut c);
         t.render("dcs.html", &c).unwrap()
+    }
+
+    fn render(o: &Overview) -> String {
+        render_with(o, |_| {})
+    }
+
+    #[test]
+    fn each_dcs_samba_version_is_shown() {
+        use crate::samba_version::{self as sv, DcVersion};
+        let versions = [DcVersion::from_root("DC1", "Samba Team", "4.19.5-Ubuntu"), DcVersion::from_root("DC2", "", "")];
+        let html = render_with(&overview("DC1"), |c| {
+            c.insert("versions", &versions);
+            c.insert("samba_advice", sv::ADVICE);
+            c.insert("samba_security", sv::SECURITY_PAGE);
+        });
+        assert!(html.contains(">4.19.5-Ubuntu</td>"));
+        assert!(html.contains(r#"title="It gives no version. Windows DCs do not.">unknown</span>"#));
+        assert!(html.contains("https://www.samba.org/samba/history/security.html"));
+        assert!(!html.contains("different Samba series"), "one known series is no reason to say anything");
+
+        let html = render_with(&overview("DC1"), |c| {
+            c.insert("versions", &versions);
+            c.insert("samba_advice", sv::ADVICE);
+            c.insert("samba_security", sv::SECURITY_PAGE);
+            c.insert("mixed_series", "4.19 on DC1, 4.23 on DC2");
+        });
+        assert!(html.contains("The DCs run different Samba series: 4.19 on DC1, 4.23 on DC2. This is normal"));
     }
 
     #[test]

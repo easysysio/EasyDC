@@ -327,8 +327,15 @@ Only admins can change it.
 
 ## Domain controllers
 
-**Domain Controllers** lists each DC with its DNS name, its site, and the FSMO roles it
-holds. *EasyDC connects here* marks the DC this server entry signs in to.
+**Domain Controllers** lists each DC with its DNS name, its site, its Samba version and the
+FSMO roles it holds. *EasyDC connects here* marks the DC this server entry signs in to.
+
+The Samba version is the one the DC reports, such as `4.19.5-Ubuntu`. Distributions add fixes
+without changing it, so the number alone does not show whether a DC is up to date: install
+your distribution's Samba updates as they come. When the DCs run different release series,
+such as 4.19 and 4.23, the page says so, and the health check warns. That is normal while you
+upgrade them one at a time. A DC that cannot be reached, or gives no version as a Windows DC
+does, shows *unknown*.
 
 Every DC can do almost everything, but seven jobs, the **FSMO roles**, are done by one DC
 at a time: the PDC emulator, RID master, infrastructure master, schema master, domain

@@ -361,9 +361,6 @@ async fn connect_checked(
     }
 }
 
-/// Bind to `url` with the server's account and TLS setting: how EasyDC reaches
-/// the domain's other DCs. A timeout keeps an unreachable DC from stalling a
-/// page.
 /// A connection to `url` with this server's TLS settings, before any sign-in.
 async fn connect_only(
     server: &Server,
@@ -373,6 +370,24 @@ async fn connect_only(
     connect_checked(server, url, timeout).await.map_err(|(_, e)| e)
 }
 
+/// Attributes of the rootDSE at `url`, read without signing in, so asking
+/// can never count as a bad password on the bind account.
+pub(crate) async fn read_root_at(
+    server: &Server,
+    url: &str,
+    names: &[&str],
+    wait: std::time::Duration,
+) -> LdapResult<SearchEntry> {
+    let mut ldap = connect_only(server, url, Some(wait)).await?;
+    let found = ldap.with_timeout(wait).search("", Scope::Base, "(objectClass=*)", names.to_vec()).await;
+    let _ = ldap.unbind().await;
+    let (entries, _) = found.map_err(ldap_err)?.success().map_err(ldap_err)?;
+    entries.into_iter().next().map(SearchEntry::construct).ok_or_else(|| "The DC sent no root entry.".to_string())
+}
+
+/// Bind to `url` with the server's account and TLS setting: how EasyDC reaches
+/// the domain's other DCs. A timeout keeps an unreachable DC from stalling a
+/// page.
 pub async fn connect_url(
     server: &Server,
     url: &str,

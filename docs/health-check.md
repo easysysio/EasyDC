@@ -17,6 +17,7 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Domain** | The server's domain controller | The DC in the server's LDAP URL does not answer, so EasyDC used another of the domain's DCs (fail). The other checks then ran on that DC |
 | **Time** | Clock skew | The DC's clock differs from EasyDC's host by **60 s** (warn) or **300 s**, the Kerberos limit (fail) |
 | **Domain** | Domain controllers | Only one DC (no redundancy), or a DC with no `dNSHostName` |
+| **Domain** | Samba versions | The DCs run different Samba release series, such as 4.19 and 4.23 (warn). This is normal while you upgrade them one at a time, so you can hide it until it changes. Different builds of one series are listed but never warned about, and a DC that gives no version counts as unknown, never as a match |
 | **Domain** | FSMO role holders | Any of the five roles has no owner, or points at a DC object that no longer exists |
 | **Domain** | Functional levels | Domain or forest below 2008 R2 |
 | **Replication** | Replication partners | On every DC: a link with failed attempts or no success for a day fails, one quiet for over an hour or with automatic replication disabled warns, a DC with no inbound partners fails, and a DC EasyDC cannot reach warns. Skipped with a single DC |
