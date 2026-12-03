@@ -233,6 +233,22 @@ are told to check again.
 A search box above each list finds a zone by name, or a record by its name or value.
 Inside a zone you can also show a single record type.
 
+**A PTR record with a new address.** When you add an A or AAAA record and the domain has a
+reverse zone for the address, **Also add a PTR record** is ticked, and the dialog names the
+zone as you type: the most specific one, so `7.168.192.in-addr.arpa` before
+`168.192.in-addr.arpa`. An address that already has a PTR record keeps it, and the page tells
+you where it points. If the PTR record cannot be added, the new record stays and the page says
+why. [Creating a zone](#creating-a-zone) makes a reverse zone.
+
+**Records the DCs need** are marked **DC**, with the reason when you point at it: each DC's
+own address, the SRV records that point at a DC, the `<GUID>._msdcs` aliases, `gc._msdcs`,
+`DomainDnsZones` and `ForestDnsZones`, the domain's name with a DC's address, the zone's own
+NS records, and an NS record that hands a name over to a DC. Changing or deleting one asks
+you again first, and EasyDC refuses a change that did not come through that question. Samba
+adds a missing DC record back by itself, usually within 10 minutes, but it may not remove a
+wrong one. Other names starting with `_`, such as DKIM, DMARC and ACME records, are ordinary
+records.
+
 Internal zones such as `_msdcs` and `RootDNSServers` are hidden from the list. Errors
 returned by the server are shown on the page rather than swallowed.
 

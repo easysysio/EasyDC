@@ -27,6 +27,11 @@
     <i class="bi bi-exclamation-triangle me-1"></i> {{ error }}
 </div>
 {% endif %}
+{% if notice %}
+<div class="alert alert-{{ notice.kind }}" role="status">
+    <i class="bi {% if notice.kind == 'success' %}bi-check-circle{% elif notice.kind == 'warning' %}bi-exclamation-triangle{% else %}bi-info-circle{% endif %} me-1"></i> {{ notice.text }}
+</div>
+{% endif %}
 
 {% if nodes | length == 0 and not error %}
 <div class="text-center py-5 text-muted">
@@ -62,8 +67,9 @@
             <tbody data-paged="records" data-search-input="recordSearch">
                 {% for node in nodes %}
                 {% for record in node.records %}
+                {% set key = node.name ~ "|" ~ record.raw_hex %}{% if dc_need and key in dc_need %}{% set need = dc_need[key] %}{% else %}{% set need = "" %}{% endif %}
                 <tr data-type="{{ record.record_type }}" data-search="{{ node.name }} {{ record.value }}"
-                    {% if record.record_type != "SOA" %}data-node="{{ node.name }}" data-value="{{ record.value }}" data-ttl="{{ record.ttl }}" data-raw="{{ record.raw_hex }}"{% endif %}>
+                    {% if record.record_type != "SOA" %}data-node="{{ node.name }}" data-value="{{ record.value }}" data-ttl="{{ record.ttl }}" data-raw="{{ record.raw_hex }}"{% if need %} data-dc="{{ need }}"{% endif %}{% endif %}>
                     <td class="font-monospace">{% if record.record_type != "SOA" %}<button type="button" class="row-open js-open-row font-monospace">{{ node.name }}</button>{% else %}<span class="fw-medium">{{ node.name }}</span>{% endif %}</td>
                     <td class="status-badges">
                         {% if record.record_type == "A" or record.record_type == "AAAA" %}
@@ -75,6 +81,7 @@
                         {% else %}
                         <span class="badge bg-secondary-subtle text-secondary-emphasis">{{ record.record_type }}</span>
                         {% endif %}
+                        {% if need %}<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="{{ need }}"><i class="bi bi-hdd-rack me-1" aria-hidden="true"></i>DC</span>{% endif %}
                     </td>
                     <td class="font-monospace small text-break">{{ record.value }}</td>
                     <td class="text-muted small d-none d-md-table-cell">{{ record.ttl }}s</td>
@@ -87,9 +94,10 @@
                         <form method="post"
                             action="/servers/{{ server.id }}/dns/{{ zone_name }}/delete"
                             class="d-inline"
-                            data-confirm="Delete {{ record.record_type }} record for {{ node.name }}?">
+                            data-confirm="{% if need %}{{ need }} Delete the {{ record.record_type }} record for {{ node.name }} anyway?{% else %}Delete {{ record.record_type }} record for {{ node.name }}?{% endif %}">
                             <input type="hidden" name="node_name" value="{{ node.name }}">
                             <input type="hidden" name="raw_hex" value="{{ record.raw_hex }}">
+                            {% if need %}<input type="hidden" name="dc_ok" value="1">{% endif %}
                             <button type="submit" class="btn btn-outline-secondary btn-sm" title="Delete record" aria-label="Delete the {{ record.record_type }} record {{ node.name }}">
                                 <i class="bi bi-trash"></i>
                             </button>
@@ -144,6 +152,15 @@
                             required id="valueInput" placeholder="192.168.1.1">
                         <div class="form-text" id="valueHint">IPv4 address, e.g. 192.168.1.10</div>
                     </div>
+                    {% if reverse_zones %}
+                    <div class="mb-3" id="ptrBlock" data-zones="{{ reverse_zones | json_encode }}">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="ptr" id="ptrCheck" checked>
+                            <label class="form-check-label" for="ptrCheck">Also add a PTR record</label>
+                        </div>
+                        <div class="form-text" id="ptrHint">It goes in the reverse zone for the address, unless the address already has one.</div>
+                    </div>
+                    {% endif %}
                     <div class="mb-3">
                         <label class="form-label">TTL (seconds)</label>
                         <input type="number" name="ttl" class="form-control"
@@ -173,14 +190,17 @@
         <form method="post" action="/servers/{{ server.id }}/dns/{{ zone_name }}/delete" class="ms-auto js-panel-delete">
             <input type="hidden" name="node_name">
             <input type="hidden" name="raw_hex">
+            <input type="hidden" name="dc_ok">
             <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
         </form>
     </div>
     <div class="panel-body border-top">
-        <form method="post" action="/servers/{{ server.id }}/dns/{{ zone_name }}/edit" data-needs="dns_records">
+        <form method="post" action="/servers/{{ server.id }}/dns/{{ zone_name }}/edit" data-needs="dns_records" class="js-panel-edit">
             <input type="hidden" name="node_name" id="editNode">
             <input type="hidden" name="raw_hex" id="editRaw">
+            <input type="hidden" name="dc_ok" id="editDcOk">
             <div class="panel-section">
+                <div class="alert alert-danger small d-none" id="editDcNeed" role="note"></div>
                 <div class="row mb-3">
                     <div class="col-8">
                         <label class="form-label" for="editNodeShown">Name</label>
@@ -234,6 +254,65 @@ const nodeHints = {
     NS:    '@ for zone apex',
     SRV:   'Service and protocol, e.g. _ldap._tcp or _sip._udp',
 };
+// The PTR offer: which reverse zone the address goes in, worked out as it
+// is typed. The server works it out again when the form is sent.
+const ptrBlock = document.getElementById('ptrBlock');
+// What the box says when a reverse zone fits: the user's own choice.
+let ptrWanted = true;
+if (ptrBlock) document.getElementById('ptrCheck').addEventListener('change', function () { ptrWanted = this.checked; });
+function expand6(text) {
+    if (!/^[0-9a-f:]+$/i.test(text)) return null;
+    const halves = text.split('::');
+    if (halves.length > 2) return null;
+    const head = halves[0] ? halves[0].split(':') : [];
+    const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - head.length - tail.length;
+    if (halves.length === 1 ? head.length !== 8 : missing < 1) return null;
+    const groups = head.concat(Array(halves.length === 2 ? missing : 0).fill('0'), tail);
+    if (groups.some(g => !/^[0-9a-f]{1,4}$/i.test(g))) return null;
+    return groups.map(g => g.padStart(4, '0')).join('').toLowerCase();
+}
+function reverseName(type, text) {
+    text = text.trim();
+    if (type === 'A') {
+        const m = text.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (!m || m.slice(1).some(o => +o > 255)) return null;
+        return [m[4], m[3], m[2], m[1]].map(Number).join('.') + '.in-addr.arpa';
+    }
+    const hex = expand6(text);
+    return hex ? hex.split('').reverse().join('.') + '.ip6.arpa' : null;
+}
+function updatePtr() {
+    if (!ptrBlock) return;
+    const type = document.getElementById('recordTypeSelect').value;
+    ptrBlock.classList.toggle('d-none', type !== 'A' && type !== 'AAAA');
+    const check = document.getElementById('ptrCheck');
+    const hint = document.getElementById('ptrHint');
+    const name = reverseName(type, document.getElementById('valueInput').value);
+    if (!name) {
+        check.disabled = false;
+        check.checked = ptrWanted;
+        hint.textContent = 'It goes in the reverse zone for the address, unless the address already has one.';
+        return;
+    }
+    let best = null;
+    JSON.parse(ptrBlock.dataset.zones).forEach(function (zone) {
+        const z = zone.toLowerCase().replace(/\.$/, '');
+        if ((name === z || name.endsWith('.' + z)) && (!best || z.length > best.z.length)) best = { zone: zone, z: z };
+    });
+    check.disabled = !best;
+    if (!best) {
+        check.checked = false;
+        hint.textContent = 'No reverse zone covers this address, so it gets no PTR record.';
+    } else {
+        check.checked = ptrWanted;
+        const node = name === best.z ? '@' : name.slice(0, -(best.z.length + 1));
+        hint.textContent = 'In ' + best.zone + ', as ' + node + ', unless the address already has one.';
+    }
+}
+document.getElementById('valueInput').addEventListener('input', updatePtr);
+updatePtr();
+
 document.getElementById('recordTypeSelect').addEventListener('change', function () {
     const vHint = valueHints[this.value] || '';
     document.getElementById('valueHint').textContent = vHint;
@@ -243,6 +322,7 @@ document.getElementById('recordTypeSelect').addEventListener('change', function 
     document.getElementById('nodeNameHint').textContent = nHint;
     document.getElementById('nodeNameInput').placeholder =
         this.value === 'PTR' ? '53' : this.value === 'SRV' ? '_ldap._tcp' : '@';
+    updatePtr();
 });
 
 // The record panel, filled from the row. The SOA record has no data-raw,
@@ -259,11 +339,24 @@ EasyPanel({ table: 'records', panel: 'recordPanel', key: 'raw', fill: function (
     document.getElementById('editValue').value = b.value;
     document.getElementById('editTtl').value = b.ttl;
     document.getElementById('editValueHint').textContent = valueHints[b.type] || '';
+    // A record the DCs need: say why, and ask again before it changes.
+    const need = b.dc || '';
+    const warn = document.getElementById('editDcNeed');
+    warn.textContent = need;
+    warn.classList.toggle('d-none', !need);
+    document.getElementById('editDcOk').value = need ? '1' : '';
+    recordPanel.querySelector('.js-panel-edit').dataset.question = need ? need + ' Change it anyway?' : '';
     const del = recordPanel.querySelector('.js-panel-delete');
     del.elements.node_name.value = b.node;
     del.elements.raw_hex.value = b.raw;
-    del.dataset.question = 'Delete ' + b.type + ' record for ' + b.node + '?';
+    del.elements.dc_ok.value = need ? '1' : '';
+    del.dataset.question = need
+        ? need + ' Delete the ' + b.type + ' record for ' + b.node + ' anyway?'
+        : 'Delete ' + b.type + ' record for ' + b.node + '?';
 } });
+recordPanel.querySelector('.js-panel-edit').addEventListener('submit', function (event) {
+    if (this.dataset.question && !confirm(this.dataset.question)) event.preventDefault();
+});
 recordPanel.querySelector('.js-panel-delete').addEventListener('submit', function (event) {
     if (!confirm(this.dataset.question)) event.preventDefault();
 });

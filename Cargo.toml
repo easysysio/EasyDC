@@ -17,6 +17,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 ldap3 = "0.11"
 bcrypt = "0.15"
 serde = { version = "1.0", features = ["derive"] }
+# Already in the tree through axum; it builds query strings, and the tests parse forms with it.
+serde_urlencoded = "0.7"
 serde_json = "1.0"
 tracing = "0.1"
 tracing-subscriber = "0.3.23"
@@ -39,10 +41,6 @@ rust-embed = { version = "8", features = ["include-exclude"] }
 smb2 = "=0.43.0"
 # Compresses rotated audit log files. Already in the tree through tower-http.
 flate2 = "1"
-
-[dev-dependencies]
-# Already in the tree through axum; the tests parse forms with it directly.
-serde_urlencoded = "0.7"
 
 # ── packaging ─────────────────────────────────────────────────────────────────
 # .deb via `cargo deb` and .rpm via `cargo generate-rpm`, built by

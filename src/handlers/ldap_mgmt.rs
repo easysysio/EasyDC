@@ -928,15 +928,26 @@ pub async fn dns(State(state): State<AppState>, Path(id): Path<i64>) -> Response
 
 // ── DNS zone shared renderer ──────────────────────────────────────────────────
 
+/// A line at the top of the zone page about what just happened.
+#[derive(Serialize)]
+struct Notice {
+    kind: &'static str,
+    text: String,
+}
+
 async fn render_dns_zone(
     state: &AppState,
     server: &crate::models::Server,
     zone_name: &str,
     flash_error: Option<String>,
+    notice: Option<Notice>,
 ) -> Response {
     let mut ctx = Context::new();
     ctx.insert("server", server);
     ctx.insert("zone_name", zone_name);
+    if let Some(n) = notice {
+        ctx.insert("notice", &n);
+    }
 
     let load_error = match ldap::open_after(server, flash_error.as_deref()).await {
         Err(e) => Some(e),
@@ -945,6 +956,8 @@ async fn render_dns_zone(
             Ok(zone_dn) => match ldap::list_dns_records(&mut conn, &zone_dn).await {
                 Err(e) => Some(e),
                 Ok(nodes) => {
+                    ctx.insert("dc_need", &dc_need_map(&mut conn, zone_name, &nodes).await);
+                    ctx.insert("reverse_zones", &reverse_zones(&mut conn, &base_dn).await);
                     ctx.insert("nodes", &nodes);
                     None
                 }
@@ -961,17 +974,99 @@ async fn render_dns_zone(
     Html(crate::access::render(&state.tera, "dns_zone.html", &ctx)).into_response()
 }
 
+/// The domain's DCs, to recognise the records they need.
+async fn dc_list(conn: &mut ldap3::Ldap) -> Result<Vec<crate::health::DcInfo>, String> {
+    let root = crate::health::read_one(conn, "", vec!["configurationNamingContext"]).await?;
+    crate::health::load_dcs(conn, &crate::health::attr_ci(&root, "configurationNamingContext")).await
+}
+
+/// The warning for each record the DCs need, by its name and raw_hex. Empty when the
+/// DCs cannot be read: this only warns, it never stops a change by itself.
+async fn dc_need_map(
+    conn: &mut ldap3::Ldap,
+    zone_name: &str,
+    nodes: &[ldap::DnsNode],
+) -> std::collections::HashMap<String, String> {
+    use crate::dns_rules::{dc_addresses, dc_need, dc_warning, DcNames};
+    let Ok(dcs) = dc_list(conn).await else {
+        return Default::default();
+    };
+    let names = DcNames::new(&dcs);
+    let ips = dc_addresses(zone_name, nodes, &names);
+    nodes
+        .iter()
+        .flat_map(|n| n.records.iter().map(move |r| (n, r)))
+        .filter_map(|(n, r)| {
+            dc_need(zone_name, &n.name, &r.record_type, &r.value, &names, &ips)
+                .map(|need| (crate::dns_rules::record_key(&n.name, &r.raw_hex), dc_warning(&need)))
+        })
+        .collect()
+}
+
+/// The warning for one record, when the DCs need it, checked again on the
+/// server before a change.
+async fn dc_need_of(conn: &mut ldap3::Ldap, zone_name: &str, zone_dn: &str, node: &str, raw_hex: &str) -> Option<String> {
+    let nodes = ldap::list_dns_records(conn, zone_dn).await.ok()?;
+    dc_need_map(conn, zone_name, &nodes).await.remove(&crate::dns_rules::record_key(node, raw_hex))
+}
+
+/// The reverse zones, for the PTR offer.
+async fn reverse_zones(conn: &mut ldap3::Ldap, base_dn: &str) -> Vec<String> {
+    let mut zones: Vec<String> = ldap::list_dns_zones(conn, base_dn)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|z| z.name)
+        .filter(|z| {
+            let z = z.to_lowercase();
+            z.ends_with("in-addr.arpa") || z.ends_with("ip6.arpa")
+        })
+        .collect();
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
 // ── DNS records in zone ───────────────────────────────────────────────────────
+
+/// What happened to the PTR record offered with a new A or AAAA record.
+#[derive(Deserialize, Serialize, Default)]
+#[serde(default)]
+pub struct PtrNote {
+    ptr: String,
+    ip: String,
+    zone: String,
+    to: String,
+}
+
+impl PtrNote {
+    fn notice(&self) -> Option<Notice> {
+        let (kind, text) = match self.ptr.as_str() {
+            "added" => ("success", format!("The record was added, and its PTR record for {} in {}.", self.ip, self.zone)),
+            "exists" => (
+                "info",
+                format!(
+                    "The record was added. {} already has a PTR record in {}, pointing to {}, so EasyDC left it as it is.",
+                    self.ip, self.zone, self.to
+                ),
+            ),
+            "none" => ("info", format!("The record was added. No reverse zone covers {}, so it has no PTR record.", self.ip)),
+            _ => return None,
+        };
+        Some(Notice { kind, text })
+    }
+}
 
 pub async fn dns_zone(
     State(state): State<AppState>,
     Path((id, zone_name)): Path<(i64, String)>,
+    Query(note): Query<PtrNote>,
 ) -> Response {
     let server = match get_server(&state, id).await {
         None => return redirect_home(),
         Some(s) => s,
     };
-    render_dns_zone(&state, &server, &zone_name, None).await
+    render_dns_zone(&state, &server, &zone_name, None, note.notice()).await
 }
 
 // ── add DNS record ────────────────────────────────────────────────────────────
@@ -982,6 +1077,9 @@ pub struct AddDnsRecordForm {
     pub record_type: String,
     pub value: String,
     pub ttl: u32,
+    /// "on": also add the PTR record, for an A or AAAA record.
+    #[serde(default)]
+    pub ptr: String,
 }
 
 pub async fn dns_add_record(
@@ -1014,18 +1112,76 @@ pub async fn dns_add_record(
     let target = format!("{} {} {} ({})", zone_name, form.node_name, form.record_type, form.value);
     db::log_action(&state.db, &actor, "dns.add_record", &target, Some(id), &result).await;
 
+    let back = format!("/servers/{}/dns/{}", id, zone_name);
     match result {
-        Ok(_) => Redirect::to(&format!("/servers/{}/dns/{}", id, zone_name)).into_response(),
-        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e)).await,
+        Ok(_) if form.ptr == "on" && (form.record_type == "A" || form.record_type == "AAAA") => {
+            match add_ptr(&state, &actor, &server, &zone_name, &form).await {
+                Ok(note) => {
+                    Redirect::to(&format!("{back}?{}", serde_urlencoded::to_string(&note).unwrap_or_default())).into_response()
+                }
+                Err(warning) => {
+                    render_dns_zone(&state, &server, &zone_name, None, Some(Notice { kind: "warning", text: warning })).await
+                }
+            }
+        }
+        Ok(_) => Redirect::to(&back).into_response(),
+        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e), None).await,
+    }
+}
+
+/// Add the PTR record for a new A or AAAA record, in the most specific
+/// reverse zone, unless the address already has one. The new record stays
+/// whatever happens here; a failure is returned as the page's warning.
+async fn add_ptr(
+    state: &AppState,
+    actor: &str,
+    server: &Server,
+    zone_name: &str,
+    form: &AddDnsRecordForm,
+) -> Result<PtrNote, String> {
+    let ip_text = form.value.trim();
+    let not_added = |e: String| format!("The record was added, but its PTR record was not: {e}");
+    let ip: std::net::IpAddr = ip_text.parse().map_err(|_| not_added(format!("{ip_text} is not an address.")))?;
+    let (mut conn, base_dn) = ldap::open(server).await.map_err(not_added)?;
+    let zones = reverse_zones(&mut conn, &base_dn).await;
+    let Some((zone, node)) = crate::dns_rules::reverse_zone_for(ip, &zones) else {
+        return Ok(PtrNote { ptr: "none".into(), ip: ip_text.into(), ..Default::default() });
+    };
+    let zone = zone.to_string();
+    let zone_dn = ldap::find_zone_dn(&mut conn, &base_dn, &zone).await.map_err(not_added)?;
+    let nodes = ldap::list_dns_records(&mut conn, &zone_dn).await.map_err(not_added)?;
+    if let Some(existing) = nodes
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case(&node))
+        .flat_map(|n| n.records.iter())
+        .find(|r| r.record_type == "PTR")
+    {
+        return Ok(PtrNote { ptr: "exists".into(), ip: ip_text.into(), zone, to: existing.value.clone() });
+    }
+    let name = crate::dns_rules::fqdn(&form.node_name, zone_name);
+    let added = ldap::add_dns_record(&mut conn, &zone_dn, &node, "PTR", &name, form.ttl).await;
+    let target = format!("{zone} {node} PTR ({name})");
+    db::log_action(&state.db, actor, "dns.add_record", &target, Some(server.id), &added).await;
+    match added {
+        Ok(()) => Ok(PtrNote { ptr: "added".into(), ip: ip_text.into(), zone, ..Default::default() }),
+        Err(e) => Err(format!("The record was added, but its PTR record in {zone} was not: {e}")),
     }
 }
 
 // ── delete DNS record ─────────────────────────────────────────────────────────
 
+/// Why EasyDC refused to change a record the DCs need.
+fn needs_confirming(warning: String) -> String {
+    format!("{warning} EasyDC did not change it. To change it anyway, confirm the warning on the page.")
+}
+
 #[derive(Deserialize)]
 pub struct DeleteDnsRecordForm {
     pub node_name: String,
     pub raw_hex: String,
+    /// "1" once the page has warned that the DCs need the record.
+    #[serde(default)]
+    pub dc_ok: String,
 }
 
 pub async fn dns_delete_record(
@@ -1039,22 +1195,24 @@ pub async fn dns_delete_record(
         Some(s) => s,
     };
 
-    let result = match ldap::open(&server).await {
-        Err(e) => Err(e),
-        Ok((mut conn, base_dn)) => match ldap::find_zone_dn(&mut conn, &base_dn, &zone_name).await {
-            Err(e) => Err(e),
-            Ok(zone_dn) => {
-                ldap::delete_dns_record(&mut conn, &zone_dn, &form.node_name, &form.raw_hex).await
-            }
-        },
-    };
+    let result = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        let zone_dn = ldap::find_zone_dn(&mut conn, &base_dn, &zone_name).await?;
+        if form.dc_ok != "1"
+            && let Some(w) = dc_need_of(&mut conn, &zone_name, &zone_dn, &form.node_name, &form.raw_hex).await
+        {
+            return Err(needs_confirming(w));
+        }
+        ldap::delete_dns_record(&mut conn, &zone_dn, &form.node_name, &form.raw_hex).await
+    }
+    .await;
 
     let target = format!("{} {}", zone_name, form.node_name);
     db::log_action(&state.db, &actor, "dns.delete_record", &target, Some(id), &result).await;
 
     match result {
         Ok(_) => Redirect::to(&format!("/servers/{}/dns/{}", id, zone_name)).into_response(),
-        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e)).await,
+        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e), None).await,
     }
 }
 
@@ -1066,6 +1224,9 @@ pub struct EditDnsRecordForm {
     pub raw_hex: String,
     pub value: String,
     pub ttl: u32,
+    /// "1" once the page has warned that the DCs need the record.
+    #[serde(default)]
+    pub dc_ok: String,
 }
 
 /// Changes one record's value and TTL in place. The type comes from the stored
@@ -1081,16 +1242,17 @@ pub async fn dns_edit_record(
         Some(s) => s,
     };
 
-    let result = match ldap::open(&server).await {
-        Err(e) => Err(e),
-        Ok((mut conn, base_dn)) => match ldap::find_zone_dn(&mut conn, &base_dn, &zone_name).await {
-            Err(e) => Err(e),
-            Ok(zone_dn) => {
-                ldap::edit_dns_record(&mut conn, &zone_dn, &form.node_name, &form.raw_hex, &form.value, form.ttl)
-                    .await
-            }
-        },
-    };
+    let result = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        let zone_dn = ldap::find_zone_dn(&mut conn, &base_dn, &zone_name).await?;
+        if form.dc_ok != "1"
+            && let Some(w) = dc_need_of(&mut conn, &zone_name, &zone_dn, &form.node_name, &form.raw_hex).await
+        {
+            return Err(needs_confirming(w));
+        }
+        ldap::edit_dns_record(&mut conn, &zone_dn, &form.node_name, &form.raw_hex, &form.value, form.ttl).await
+    }
+    .await;
 
     // Nothing changed: nothing to record.
     if let Ok(false) = result {
@@ -1109,7 +1271,7 @@ pub async fn dns_edit_record(
 
     match result {
         Ok(_) => Redirect::to(&format!("/servers/{}/dns/{}", id, zone_name)).into_response(),
-        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e)).await,
+        Err(e) => render_dns_zone(&state, &server, &zone_name, Some(e), None).await,
     }
 }
 
@@ -2421,6 +2583,44 @@ mod dns_zone_tests {
         assert!(html.contains(r#"data-value="0 100 389 dc1.example.com""#));
         assert!(html.contains(r#"data-raw="abcd""#));
         assert!(html.contains(r#"<option value="SRV">"#));
+    }
+
+    #[test]
+    fn a_record_the_dcs_need_is_marked_and_asks_again() {
+        let mut c = zone_ctx("_ldap._tcp", "SRV", "0 100 389 dc1.example.com");
+        c.insert("dc_need", &std::collections::HashMap::from([("_ldap._tcp|abcd", "Clients find a service on dc1.example.com, a DC, by this record.")]));
+        let html = tera().render("dns_zone.html", &c).unwrap();
+        assert!(html.contains(r#"data-dc="Clients find a service on dc1.example.com, a DC, by this record.""#));
+        assert!(html.contains(">DC</span>"));
+        assert!(html.contains(r#"<input type="hidden" name="dc_ok" value="1">"#));
+        assert!(html.contains("by this record. Delete the SRV record for _ldap._tcp anyway?"));
+
+        // An ordinary record asks the usual question, and sends no dc_ok.
+        let html = tera().render("dns_zone.html", &zone_ctx("_dmarc", "TXT", "v=DMARC1; p=none")).unwrap();
+        assert!(!html.contains(">DC</span>"));
+        assert!(!html.contains(r#"name="dc_ok" value="1""#));
+        assert!(html.contains("Delete TXT record for _dmarc?"));
+    }
+
+    #[test]
+    fn the_ptr_offer_needs_a_reverse_zone() {
+        let html = tera().render("dns_zone.html", &zone_ctx("www", "A", "10.0.0.1")).unwrap();
+        assert!(!html.contains(r#"name="ptr""#), "no reverse zone, no offer");
+        let mut c = zone_ctx("www", "A", "10.0.0.1");
+        c.insert("reverse_zones", &["0.10.in-addr.arpa"]);
+        let html = tera().render("dns_zone.html", &c).unwrap();
+        assert!(html.contains(r#"name="ptr" id="ptrCheck" checked"#));
+        assert!(html.contains("0.10.in-addr.arpa"));
+    }
+
+    #[test]
+    fn what_happened_to_the_ptr_is_said() {
+        let note = |ptr: &str| super::PtrNote { ptr: ptr.into(), ip: "192.168.7.50".into(), zone: "7.168.192.in-addr.arpa".into(), to: "old.lab.test".into() };
+        assert_eq!(note("added").notice().unwrap().text, "The record was added, and its PTR record for 192.168.7.50 in 7.168.192.in-addr.arpa.");
+        assert!(note("exists").notice().unwrap().text.contains("pointing to old.lab.test, so EasyDC left it as it is"));
+        assert!(note("none").notice().unwrap().text.contains("No reverse zone covers 192.168.7.50"));
+        assert!(note("").notice().is_none());
+        assert!(note("<script>").notice().is_none(), "only EasyDC's own words are shown");
     }
 
     #[test]

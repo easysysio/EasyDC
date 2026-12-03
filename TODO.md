@@ -99,6 +99,16 @@ one version, or call a distribution's package out of date because of its number.
 
 ### DNS
 
+**Done**, both tested on LAB: the PTR record added, left alone when one existed, and skipped
+without a reverse zone, each checked with `dig` on both DCs; and the records the DCs need
+marked in `lab.test`, with an unconfirmed change refused. LAB now has the reverse zone
+`7.168.192.in-addr.arpa` from that test.
+
+- **A name Samba tombstoned.** When a name's last record is removed through DNS (scavenging,
+  `samba-tool dns delete`), Samba keeps the name with `dNSTombstoned=TRUE`. EasyDC's record
+  list skips such names, and adding a record to one adds it beside the tombstone without
+  clearing the flag, so the new record may not be listed. Reproduce it on the CI DC with
+  `samba-tool dns delete`, then clear the flag and the tombstone when adding.
 - **Offer a PTR record** with a new A or AAAA record, when a matching reverse zone exists. Use
   the most specific zone, and never change an existing PTR. If the PTR fails, keep the new
   record and say so.

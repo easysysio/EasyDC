@@ -4,6 +4,7 @@ mod audit;
 mod auth;
 mod db;
 mod dc_removal;
+mod dns_rules;
 #[cfg(test)]
 mod dc_tests;
 mod delegation;
