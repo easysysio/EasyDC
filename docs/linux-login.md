@@ -140,6 +140,7 @@ A key sign-in does not get a Kerberos ticket. For network shares, the user runs 
 |---|---|
 | `id alice` finds nothing | The join, DNS or time is wrong. Fix this first; no key can work |
 | `sss_ssh_authorizedkeys alice` prints nothing | Restart SSSD and run `sudo sss_cache -u alice`. Check the `ldap_user_ssh_public_key` line. If both are right, the account SSSD uses may not be allowed to read `sshPublicKey`: *Authenticated Users* must be able to read it |
+| `ssh alice@server` asks for a password instead of using the key | sshd is not asking SSSD. `sudo sshd -T \| grep -i authorizedkeys` prints nothing: add the two lines in step 3. It also shows a file in `/etc/ssh/sshd_config.d/` that overrides them |
 | `Failed to reload sshd.service: Unit sshd.service not found` | On Debian and Ubuntu the service is `ssh` |
 | `Server accepts key`, then `Connection closed` | The server refused the session. Read `journalctl -u ssh`. `pam_sss ... 4 (System error)` is the GPO line in step 2 |
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
