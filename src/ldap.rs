@@ -285,7 +285,7 @@ async fn refused_for_dates(url: &str, e: &ldap3::LdapError, wait: std::time::Dur
     }
     let (host, port) = url_place(url);
     let asked = host.clone();
-    let dates = tokio::task::spawn_blocking(move || crate::certificate::read(&asked, port, wait)).await.ok()?.ok()?;
+    let (dates, _) = tokio::task::spawn_blocking(move || crate::certificate::read(&asked, port, wait)).await.ok()?.ok()?;
     crate::certificate::date_problem(&host, &dates, crate::db::unix_now())
 }
 

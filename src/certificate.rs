@@ -2,7 +2,7 @@
 //! check warns before it expires, and a refused connection says when the
 //! dates are why.
 
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use openssl::asn1::{Asn1Time, Asn1TimeRef};
@@ -52,8 +52,8 @@ pub fn when(unix: i64) -> String {
 
 /// The dates of the certificate `host` gives on `port`, which must speak TLS
 /// from the start (LDAPS). The certificate is not checked: reading it is the
-/// point. Blocking.
-pub fn read(host: &str, port: u16, wait: Duration) -> Result<Dates, String> {
+/// point. Also returns the address that answered. Blocking.
+pub fn read(host: &str, port: u16, wait: Duration) -> Result<(Dates, SocketAddr), String> {
     let addr = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("could not resolve {host}: {e}"))?
@@ -68,7 +68,7 @@ pub fn read(host: &str, port: u16, wait: Duration) -> Result<Dates, String> {
     let config = builder.build().configure().map_err(|e| e.to_string())?;
     let tls = config.connect(host, stream).map_err(|e| format!("TLS handshake failed: {e}"))?;
     let cert = tls.ssl().peer_certificate().ok_or_else(|| "the server gave no certificate".to_string())?;
-    Dates::of(&cert).map_err(|e| e.to_string())
+    Ok((Dates::of(&cert).map_err(|e| e.to_string())?, addr))
 }
 
 /// Why `host`'s certificate is refused, when its dates are the reason.
@@ -151,7 +151,8 @@ pub(crate) mod tests {
         let now = crate::db::unix_now();
         let (cert, key) = certificate("dc.test", now - 400 * DAY, now - 3 * DAY);
         let port = tls_server(cert, key);
-        let dates = read("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        let (dates, addr) = read("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        assert_eq!(addr.port(), port);
         assert!(dates.expired(now));
         assert_eq!(dates.days_left(now), -3);
         let text = date_problem("dc.test", &dates, now).unwrap();

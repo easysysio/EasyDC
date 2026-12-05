@@ -878,50 +878,164 @@ async fn check_replication(server: &Server, conn: &mut ldap3::Ldap, ctx: &Ctx) -
 
 // ── LDAPS ─────────────────────────────────────────────────────────────────────
 
-async fn check_ldaps(server: &Server) -> CheckResult {
-    let c = CheckResult::new("ldaps", "Security", "LDAPS availability and certificate");
-
-    let host = match host_of(&server.ldap_url) {
-        Some(h) => h,
-        None => return c.skipped(format!("Could not parse a host from '{}'", server.ldap_url)),
-    };
-
-    // Trust is not checked: self-signed is normal for Samba, and this check is
-    // about reaching the DC and the certificate's dates.
-    let probe = tokio::task::spawn_blocking({
-        let host = host.clone();
-        move || crate::certificate::read(&host, 636, std::time::Duration::from_secs(5))
-    })
-    .await;
-
-    let dates = match probe {
-        Err(e) => return c.skipped(format!("Probe did not run: {}", e)),
-        Ok(Err(e)) => {
-            return c
-                .set(FAIL, format!("LDAPS not available on {}: {}", host, e))
-                .line("Password resets and any other unicodePwd write require LDAPS.")
-                .fix("Samba serves LDAPS on 636 using the certificate in `/var/lib/samba/private/tls/`. Check the service is listening and the firewall allows 636.")
-        }
-        Ok(Ok(v)) => v,
-    };
-    judge_ldaps(&dates, crate::db::unix_now(), c)
+/// One DC's certificate, as the LDAPS check read it.
+#[derive(Debug)]
+struct CertRead {
+    name: String,
+    host: String,
+    /// EasyDC is connected to this DC, so it is up.
+    in_use: bool,
+    dates: Result<crate::certificate::Dates, String>,
 }
 
-fn judge_ldaps(dates: &crate::certificate::Dates, now: i64, c: CheckResult) -> CheckResult {
+/// The port the DCs serve LDAPS on: the one in an `ldaps://` URL, else 636.
+fn ldaps_port(url: &str) -> u16 {
+    let ldaps = url.trim_start().to_ascii_lowercase().starts_with("ldaps://");
+    if ldaps { ldap::url_place(url).1 } else { 636 }
+}
+
+/// Read every DC's certificate at once, and that of `in_use`, the DC EasyDC
+/// is connected to, if it is not among them by name.
+async fn read_certificates(dcs: &[DcInfo], in_use: &str, port: u16) -> Vec<CertRead> {
+    use std::net::SocketAddr;
+    let wait = std::time::Duration::from_secs(5);
+    let mut wanted: Vec<(String, String, bool)> = dcs
+        .iter()
+        .map(|d| {
+            let host = d.dns_host_name.trim_end_matches('.').to_string();
+            let used = host.eq_ignore_ascii_case(in_use);
+            (d.name.clone(), host, used)
+        })
+        .collect();
+    let named = wanted.iter().any(|w| w.2);
+    if !named {
+        wanted.push((in_use.to_string(), in_use.to_string(), true));
+    }
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, (_, host, _)) in wanted.iter().enumerate() {
+        if !host.is_empty() {
+            let host = host.clone();
+            tasks.spawn_blocking(move || (i, crate::certificate::read(&host, port, wait)));
+        }
+    }
+    let mut read: Vec<Option<Result<(crate::certificate::Dates, SocketAddr), String>>> =
+        wanted.iter().map(|_| None).collect();
+    while let Some(done) = tasks.join_next().await {
+        if let Ok((i, r)) = done {
+            read[i] = Some(r);
+        }
+    }
+
+    // A URL with an address, not a name, still points at one of the DCs.
+    if !named && wanted.len() > 1 {
+        let last = wanted.len() - 1;
+        let at = |r: &Option<Result<(crate::certificate::Dates, SocketAddr), String>>| match r {
+            Some(Ok((_, a))) => Some(a.ip()),
+            _ => None,
+        };
+        if let Some(ip) = at(&read[last])
+            && let Some(j) = (0..last).find(|&j| at(&read[j]) == Some(ip))
+        {
+            wanted[j].2 = true;
+            wanted.pop();
+            read.pop();
+        }
+    }
+
+    wanted
+        .into_iter()
+        .zip(read)
+        .map(|((name, host, in_use), r)| CertRead {
+            dates: match r {
+                Some(Ok((d, _))) => Ok(d),
+                Some(Err(e)) => Err(e),
+                None if host.is_empty() => Err("it has no DNS name".to_string()),
+                None => Err("the read did not finish".to_string()),
+            },
+            name,
+            host,
+            in_use,
+        })
+        .collect()
+}
+
+async fn check_ldaps(server: &Server, dcs: &[DcInfo], in_use: &str) -> CheckResult {
+    let c = CheckResult::new("ldaps", "Security", "LDAPS availability and certificate");
+    if in_use.is_empty() {
+        return c.skipped(format!("Could not parse a host from '{}'", server.ldap_url));
+    }
+    let port = ldaps_port(&server.ldap_url);
+    judge_ldaps(&read_certificates(dcs, in_use, port).await, port, crate::db::unix_now(), c)
+}
+
+/// Trust is not judged: self-signed is normal for Samba. This check is about
+/// LDAPS being there, and the certificates' dates.
+fn judge_ldaps(reads: &[CertRead], port: u16, now: i64, c: CheckResult) -> CheckResult {
     use crate::certificate::when;
-    let days = dates.days_left(now);
-    let c = c.line(format!("Certificate valid from {} to {}", when(dates.not_before), when(dates.not_after)));
-    if dates.expired(now) {
-        c.set(FAIL, format!("Certificate expired on {}", when(dates.not_after)))
-            .fix("Replace the certificate in `/var/lib/samba/private/tls/` and restart samba. Clients that check it, EasyDC among them, refuse LDAPS until then.")
-    } else if dates.not_yet_valid(now) {
-        c.set(FAIL, format!("Certificate not valid until {}", when(dates.not_before)))
-            .fix("A clock is probably wrong, on the DC or on the machine that made the certificate. Check it with `timedatectl`.")
-    } else if days <= 30 {
-        c.set(WARN, format!("Certificate expires in {}", plural(days.max(0) as usize, "day", "days")))
-            .fix("Renew before expiry — password resets stop working the moment LDAPS fails.")
+    if let Some(r) = reads.iter().find(|r| r.in_use && r.dates.is_err()) {
+        let e = r.dates.as_ref().err().map(String::as_str).unwrap_or_default();
+        return c
+            .set(FAIL, format!("LDAPS not available on {}: {}", r.host, e))
+            .line("Password resets and any other unicodePwd write require LDAPS.")
+            .fix(format!(
+                "Samba serves LDAPS on {port} using the certificate in `/var/lib/samba/private/tls/`. Check the service is listening and the firewall allows {port}."
+            ));
+    }
+
+    let many = reads.len() > 1;
+    let whose = |r: &CertRead| if many { format!("{}'s certificate", r.name) } else { "Certificate".to_string() };
+    let mut c = c;
+    let (mut expired, mut early, mut soon, mut unread) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let mut soonest: Option<i64> = None;
+    for r in reads {
+        let prefix = if many { format!("{}: ", r.name) } else { String::new() };
+        match &r.dates {
+            Ok(d) => {
+                let days = d.days_left(now);
+                if d.expired(now) {
+                    expired.push(format!("{} expired on {}", whose(r), when(d.not_after)));
+                } else if d.not_yet_valid(now) {
+                    early.push(format!("{} is not valid until {}", whose(r), when(d.not_before)));
+                } else if days <= 30 {
+                    soon.push(format!("{} expires in {}", whose(r), plural(days.max(0) as usize, "day", "days")));
+                }
+                soonest = Some(soonest.map_or(days, |s| s.min(days)));
+                let valid = if many { "valid" } else { "Certificate valid" };
+                c = c.line(format!("{prefix}{valid} from {} to {}", when(d.not_before), when(d.not_after)));
+            }
+            Err(e) => {
+                unread += 1;
+                c = c.line(format!("{prefix}not read: {e}. The DC checks say whether it is down."));
+            }
+        }
+    }
+    let not_read = if unread > 0 { format!("; {} not read", plural(unread, "DC", "DCs")) } else { String::new() };
+
+    if !expired.is_empty() || !early.is_empty() {
+        let mut fix = Vec::new();
+        if !expired.is_empty() {
+            fix.push("Replace an expired certificate in `/var/lib/samba/private/tls/` and restart samba. Clients that check it, EasyDC among them, refuse LDAPS until then.");
+        }
+        if !early.is_empty() {
+            fix.push("A certificate not valid yet means a clock is probably wrong, on the DC or on the machine that made it. Check it with `timedatectl`.");
+        }
+        let found: Vec<String> = expired.into_iter().chain(early).collect();
+        c.set(FAIL, found.join("; ")).fix(fix.join(" "))
+    } else if !soon.is_empty() {
+        c.set(WARN, soon.join("; ")).fix("Renew before expiry — password resets stop working the moment LDAPS fails.")
     } else {
-        c.set(PASS, format!("LDAPS reachable, certificate valid for {} days", days))
+        match soonest {
+            None => c.skipped(format!("No DC's certificate could be read on port {port}")),
+            Some(days) if !many => c.set(PASS, format!("LDAPS reachable, certificate valid for {days} days")),
+            Some(days) => c.set(
+                PASS,
+                format!(
+                    "LDAPS reachable on {}; the first certificate to expire has {days} days left{not_read}",
+                    plural(reads.len() - unread, "DC", "DCs")
+                ),
+            ),
+        }
     }
 }
 
@@ -1539,6 +1653,7 @@ fn judge_samba_versions(versions: &[crate::samba_version::DcVersion]) -> CheckRe
 pub async fn run(server: &Server) -> LdapResult<HealthReport> {
     let started = std::time::Instant::now();
     let (mut conn, base_dn) = ldap::open(server).await?;
+    let in_use = conn.fallback().map(str::to_string).or_else(|| host_of(&server.ldap_url)).unwrap_or_default();
     let fallback = conn
         .fallback()
         .and_then(|_| crate::failover::status(server.id, &host_of(&server.ldap_url).unwrap_or_default()));
@@ -1582,7 +1697,7 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         check_replication(server, &mut conn, &ctx).await,
         check_dns_records(&ctx).await,
         check_functional_levels(&mut conn).await,
-        check_ldaps(server).await,
+        check_ldaps(server, &ctx.dcs, &in_use).await,
         check_password_policy(&mut conn, &ctx).await,
         check_machine_account_quota(&mut conn, &ctx).await,
         check_anonymous_bind(&mut conn, &ctx).await,
@@ -1782,26 +1897,99 @@ mod password_tests {
     use crate::remediate::PasswordFlagScan;
     use std::collections::HashMap;
 
+    fn cert(name: &str, in_use: bool, dates: Result<(i64, i64), &str>) -> CertRead {
+        CertRead {
+            name: name.into(),
+            host: format!("{}.lab.test", name.to_lowercase()),
+            in_use,
+            dates: dates
+                .map(|(not_before, not_after)| crate::certificate::Dates { not_before, not_after })
+                .map_err(String::from),
+        }
+    }
+
+    fn ldaps(reads: &[CertRead]) -> CheckResult {
+        judge_ldaps(reads, 636, 1_800_000_000, CheckResult::new(CHECK_IDS[8], "Security", "LDAPS"))
+    }
+
     #[test]
-    fn ldaps_certificate_dates() {
-        use crate::certificate::Dates;
+    fn one_dcs_certificate_dates() {
         let (now, day) = (1_800_000_000, 86_400);
-        let judge = |not_before: i64, not_after: i64| {
-            judge_ldaps(&Dates { not_before, not_after }, now, CheckResult::new(CHECK_IDS[8], "Security", "LDAPS"))
-        };
-        let good = judge(now - day, now + 90 * day);
+        let one = |not_before: i64, not_after: i64| ldaps(&[cert("DC1", true, Ok((not_before, not_after)))]);
+        let good = one(now - day, now + 90 * day);
         assert_eq!((good.status, good.summary.as_str()), (PASS, "LDAPS reachable, certificate valid for 90 days"));
         assert_eq!(good.detail[0], "Certificate valid from 2027-01-14 08:00 UTC to 2027-04-15 08:00 UTC");
 
-        let soon = judge(now - day, now + 10 * day);
+        let soon = one(now - day, now + 10 * day);
         assert_eq!((soon.status, soon.summary.as_str()), (WARN, "Certificate expires in 10 days"));
-        let hours = judge(now - day, now + 3600);
+        let hours = one(now - day, now + 3600);
         assert_eq!((hours.status, hours.summary.as_str()), (WARN, "Certificate expires in 0 days"), "not expired yet");
 
-        let gone = judge(now - 400 * day, now - day);
+        let gone = one(now - 400 * day, now - day);
         assert_eq!((gone.status, gone.summary.as_str()), (FAIL, "Certificate expired on 2027-01-14 08:00 UTC"));
-        let early = judge(now + 2 * day, now + 400 * day);
-        assert_eq!((early.status, early.summary.as_str()), (FAIL, "Certificate not valid until 2027-01-17 08:00 UTC"));
+        let early = one(now + 2 * day, now + 400 * day);
+        assert_eq!((early.status, early.summary.as_str()), (FAIL, "Certificate is not valid until 2027-01-17 08:00 UTC"));
+        assert!(early.remediation.as_deref().unwrap_or_default().contains("timedatectl"));
+    }
+
+    #[test]
+    fn every_dcs_certificate_is_judged() {
+        let (now, day) = (1_800_000_000, 86_400);
+        let fine = Ok((now - day, now + 300 * day));
+
+        let all = ldaps(&[cert("DC1", true, fine), cert("DC2", false, Ok((now - day, now + 200 * day)))]);
+        assert_eq!(all.status, PASS);
+        assert_eq!(all.summary, "LDAPS reachable on 2 DCs; the first certificate to expire has 200 days left");
+        assert_eq!(all.detail[1], "DC2: valid from 2027-01-14 08:00 UTC to 2027-08-03 08:00 UTC");
+
+        let other = ldaps(&[cert("DC1", true, fine), cert("DC2", false, Ok((now - 700 * day, now - 5 * day)))]);
+        assert_eq!((other.status, other.summary.as_str()), (FAIL, "DC2's certificate expired on 2027-01-10 08:00 UTC"));
+
+        let two = ldaps(&[cert("DC1", true, Ok((now - day, now + 7 * day))), cert("DC2", false, Ok((now - day, now + 20 * day)))]);
+        assert_eq!(two.status, WARN);
+        assert_eq!(two.summary, "DC1's certificate expires in 7 days; DC2's certificate expires in 20 days");
+
+        // A DC that is down is named, and the DC checks report it.
+        let down = ldaps(&[cert("DC1", true, fine), cert("DC2", false, Err("port 636 unreachable: timed out"))]);
+        assert_eq!(down.status, PASS);
+        assert!(down.summary.ends_with("; 1 DC not read"), "{}", down.summary);
+        assert!(down.detail[1].starts_with("DC2: not read: port 636 unreachable"), "{:?}", down.detail);
+
+        // The DC EasyDC uses has no LDAPS: that is a failure, as before.
+        let none = ldaps(&[cert("DC1", true, Err("TLS handshake failed: wrong version number")), cert("DC2", false, fine)]);
+        assert_eq!(none.status, FAIL);
+        assert!(none.summary.starts_with("LDAPS not available on dc1.lab.test: TLS handshake failed"), "{}", none.summary);
+    }
+
+    #[test]
+    fn ldaps_is_read_on_the_urls_port() {
+        assert_eq!(ldaps_port("ldaps://dc1.lab.test"), 636);
+        assert_eq!(ldaps_port("ldaps://dc1.lab.test:3269"), 3269);
+        assert_eq!(ldaps_port("LDAPS://[fd00::5]:1636/"), 1636);
+        assert_eq!(ldaps_port("ldap://dc1.lab.test:389"), 636, "ldap:// is not LDAPS: Samba serves that on 636");
+    }
+
+    #[tokio::test]
+    async fn the_certificates_are_read_from_each_dc() {
+        use crate::certificate::tests::{certificate, tls_server};
+        let (now, day) = (crate::db::unix_now(), 86_400);
+        let (c, k) = certificate("dc1", now - day, now + 100 * day);
+        let port = tls_server(c, k);
+        let dc = |name: &str, host: &str| DcInfo {
+            name: name.into(),
+            site: "Default-First-Site-Name".into(),
+            dns_host_name: host.into(),
+            guid: String::new(),
+        };
+        let reads = read_certificates(&[dc("DC1", "127.0.0.1"), dc("DC2", "")], "127.0.0.1", port).await;
+        assert_eq!(reads.len(), 2, "the DC in use is one of them: {reads:?}");
+        assert!(reads[0].in_use);
+        assert_eq!(reads[0].dates.as_ref().unwrap().days_left(now), 100);
+        assert_eq!(reads[1].dates.as_ref().unwrap_err(), "it has no DNS name");
+
+        // Without the DCs' list, the DC in use is still read.
+        let alone = read_certificates(&[], "127.0.0.1", port).await;
+        assert_eq!((alone.len(), alone[0].in_use), (1, true));
     }
 
     #[test]

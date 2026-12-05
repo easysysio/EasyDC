@@ -30,9 +30,10 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 - **Check every DC's certificate**, not just the one in the server's LDAP URL: since 0.7.6
   EasyDC may use any writable DC when its own does not answer. One line per DC, warning 30
   days before a certificate expires and failing when one has. A DC that cannot be reached is
-  named, but does not fail this check: the DC checks report it.
+  named, but does not fail this check: the DC checks report it. **Done**, tested on LAB (both
+  DCs read, dates as `openssl` gives them).
 - **Read the certificate on the server's own port.** The check always reads port 636,
-  whatever the LDAP URL says. Use the URL's port for an `ldaps://` URL.
+  whatever the LDAP URL says. Use the URL's port for an `ldaps://` URL. **Done.**
 - **Warn before EasyDC's own HTTPS certificate expires.** A generated certificate renews
   itself 30 days before it expires, but an uploaded one only shows its expiry on the Settings
   page. Tell admins on the Overview when it expires within 30 days or has expired, as the
