@@ -11,6 +11,8 @@ SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and 
 
 ## 0.7.7: certificates, and what 0.7.6 left
 
+Ready to release.
+
 The LDAPS health check reads the certificate of one DC, the one in the server's LDAP URL, and
 only when EasyDC can already connect. An expired certificate should be named as the reason
 wherever it stops something, and every DC EasyDC may use should be checked.
