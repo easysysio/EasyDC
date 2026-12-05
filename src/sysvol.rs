@@ -390,7 +390,8 @@ async fn fill_folder(t: &mut OnPdc, gpo_dn: &str, folder: &str) -> LdapResult<()
 }
 
 /// Create a complete GPO, or nothing: what a failed attempt made is removed.
-pub async fn create_gpo(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, display_name: &str) -> LdapResult<()> {
+/// Returns the new GPO's GUID, without braces.
+pub async fn create_gpo(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, display_name: &str) -> LdapResult<String> {
     let mut t = open_pdc(server, conn, base_dn).await.map_err(|e| format!("{display_name} was not created. {e}"))?;
     let guid = ldap::add_gpo_object(&mut t.ldap, base_dn, display_name).await?;
     let gpo_dn = format!("CN={{{guid}}},CN=Policies,CN=System,{base_dn}");
@@ -424,7 +425,7 @@ pub async fn create_gpo(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, 
     }
     let _ = t.ldap.unbind().await;
     t.share.close().await;
-    Ok(())
+    Ok(guid)
 }
 
 /// The GUID in capitals, if a GPO with it may be deleted at all.

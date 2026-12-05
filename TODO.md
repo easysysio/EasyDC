@@ -260,8 +260,9 @@ the Group Policy page, the summary line, and the *SYSVOL on every DC* health che
 finds folders with no GPO, a wrong stored path, a version in the directory that differs from
 `GPT.INI`, the `scripts` folder, and GPOs with sudo rules. LAB found TESTDC2 with no
 `Policies` folder at all: its SYSVOL was never copied. Still to do: contents (SHA-256) and
-permissions on request, the warning after a change, protecting edits, and the rest of the LAB
-tests below.
+permissions on request, protecting edits, and the rest of the LAB tests below. **The warning
+after a change is done:** after a create or delete, the page names the DCs without the change,
+from the same comparison.
 
 - **Compare every DC over SMB**, with the PDC emulator as the reference:
   - each GPO's folder is there;

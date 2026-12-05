@@ -334,6 +334,11 @@ version in the directory that differs from the PDC emulator's `GPT.INI`, which G
 inconsistent, or a stored folder path (`gPCFileSysPath`) that does not match the GPO's GUID.
 EasyDC reads the folder named by the GUID and never follows the stored path.
 
+After you create or delete a GPO, the page says which DCs do not have the change yet: a new
+GPO's folder is only on the PDC emulator until your sync copies it, and a client that asks
+another DC cannot apply the GPO until then. A deleted GPO's folder can stay on the other DCs;
+clients no longer use it, but your sync should remove it.
+
 A GPO that holds sudo rules for Linux computers (`samba-tool gpo manage sudoers`) is marked
 and listed first when it differs, because a rule removed on one DC still gives root through a
 DC with the old copy.

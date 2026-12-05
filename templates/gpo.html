@@ -26,6 +26,7 @@
     emulator's.</span>
 </p>
 
+<div class="alert small d-none js-sysvol-change" role="status"></div>
 {% if gpos | length > 0 %}
 <div class="alert small d-none js-sysvol-summary" role="status"></div>
 {% endif %}
@@ -273,7 +274,7 @@
         } else {
             const drifted = report.gpos.filter(g => g.state !== 'in_sync' && g.state !== 'unknown' || g.notes.length);
             if (drifted.length) {
-                lines.push((drifted.length === 1 ? '1 GPO is' : drifted.length + ' GPOs are') + ' not the same on every DC, or has a problem. Open one to see what differs.');
+                lines.push((drifted.length === 1 ? '1 GPO is not the same on every DC, or has a problem.' : drifted.length + ' GPOs are not the same on every DC, or have a problem.') + ' Open one to see what differs.');
                 bad = true;
             }
             report.dcs.forEach(function (d) {
@@ -297,6 +298,69 @@
         box.classList.remove('d-none');
         box.classList.add(bad ? 'alert-warning' : 'alert-success');
         box.replaceChildren(...lines.map(l => element('div', '', l)));
+    }
+
+    // After a GPO was created or deleted on the PDC emulator: which DCs do
+    // not have the change yet. A reload does not say it again.
+    const params = new URLSearchParams(location.search);
+    const change = ['created', 'deleted']
+        .map(k => ({ what: k, guid: (params.get(k) || '').toUpperCase() }))
+        .find(c => /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(c.guid));
+    if (params.has('created') || params.has('deleted')) history.replaceState(null, '', location.pathname + location.hash);
+    const names = list => list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+
+    function explainChange(report) {
+        const box = document.querySelector('.js-sysvol-change');
+        if (!change || !box) return;
+        const lines = [];
+        let bad = false;
+        const gpo = report.gpos && report.gpos.find(g => g.guid.toUpperCase() === change.guid);
+        const title = gpo ? gpo.name : 'The GPO';
+        const unread = (report.dcs || []).filter(d => d.error).map(d => d.name);
+        if (change.what === 'created') {
+            lines.push(title + ' was created, with its folder on ' + (report.pdc || 'the PDC emulator') + ', the PDC emulator.');
+            if (report.error) {
+                lines.push('EasyDC could not check the other DCs: ' + report.error);
+                bad = true;
+            } else if (gpo && report.dcs.length > 1) {
+                const without = gpo.cells.filter(c => c.state === 'missing').map(c => c.dc);
+                if (without.length) {
+                    lines.push(names(without) + (without.length === 1 ? ' does' : ' do') + ' not have the folder yet. Until your SYSVOL sync copies it, a client that asks ' +
+                        (without.length === 1 ? 'that DC' : 'those DCs') + ' cannot apply this GPO.');
+                    bad = true;
+                } else if (!unread.length) {
+                    lines.push('Its folder is already on every DC.');
+                }
+            }
+        } else {
+            lines.push(title + ' (' + change.guid + ') was deleted, and its folder removed from ' + (report.pdc || 'the PDC emulator') + ', the PDC emulator.');
+            if (report.error) {
+                lines.push('EasyDC could not check the other DCs: ' + report.error);
+                bad = true;
+            } else if (report.dcs.length > 1) {
+                const still = report.orphans.filter(o => o.folder.toUpperCase() === '{' + change.guid + '}').map(o => o.dc);
+                if (still.length) {
+                    lines.push(names(still) + (still.length === 1 ? ' still has' : ' still have') + ' its folder. Clients no longer use it, because the GPO is gone from the directory, ' +
+                        'but your SYSVOL sync should remove it; a sync that only adds files leaves it there.');
+                    bad = true;
+                } else if (!unread.length) {
+                    lines.push('Its folder is gone from every DC.');
+                }
+            }
+        }
+        if (unread.length) {
+            lines.push(names(unread) + ' could not be checked.');
+            bad = true;
+        }
+        box.classList.remove('d-none', 'alert-secondary');
+        box.classList.add(bad ? 'alert-warning' : 'alert-success');
+        box.replaceChildren(...lines.map(l => element('div', '', l)));
+    }
+    if (change) {
+        const box = document.querySelector('.js-sysvol-change');
+        box.classList.remove('d-none');
+        box.classList.add('alert-secondary');
+        box.textContent = 'Done. Checking which DCs have the change…';
     }
 
     const details = EasyPanel({ table: 'gpos', panel: 'gpoPanel', key: 'gpo', fill: function (row) {
@@ -338,6 +402,7 @@
                 if (gpo.sudo && gpo.state !== 'in_sync' && gpo.state !== 'unknown') cell.append(badge('missing', 'Sudo rules'));
             });
             summarize(report);
+            explainChange(report);
             if (details.row) fillSysvol(details.row);
         });
 })();

@@ -1327,6 +1327,18 @@ fn gpo_context(server: &Server, list: Result<Vec<ldap::LdapGpo>, String>, flash_
     ctx
 }
 
+/// After a GPO's folder was made or removed on the PDC emulator: the list,
+/// which then says which DCs do not have the change yet.
+async fn after_gpo_change(state: &AppState, server: &Server, result: Result<String, String>, what: &str) -> Response {
+    match result {
+        Ok(guid) if crate::sysvol::is_guid(&guid) => {
+            Redirect::to(&format!("/servers/{}/gpo?{what}={}", server.id, guid.to_uppercase())).into_response()
+        }
+        Ok(_) => Redirect::to(&format!("/servers/{}/gpo", server.id)).into_response(),
+        Err(e) => render_gpo(state, server, Some(e)).await,
+    }
+}
+
 /// Back to the GPO list on success; the list with the reason on failure.
 async fn after_gpo_action(state: &AppState, server: &Server, result: Result<(), String>) -> Response {
     match result {
@@ -1353,13 +1365,13 @@ pub async fn gpo_create(
         Some(s) => s,
     };
 
-    let result: Result<(), String> = async {
+    let result: Result<String, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
         crate::sysvol::create_gpo(&server, &mut conn, &base_dn, &form.display_name).await
     }
     .await;
-    db::log_action(&state.db, &actor, "gpo.create", &form.display_name, Some(id), &result).await;
-    after_gpo_action(&state, &server, result).await
+    db::log_action(&state.db, &actor, "gpo.create", &form.display_name, Some(id), &result.clone().map(|_| ())).await;
+    after_gpo_change(&state, &server, result, "created").await
 }
 
 // ── update GPO ────────────────────────────────────────────────────────────────
@@ -1418,7 +1430,7 @@ pub async fn gpo_delete(
     }
     .await;
     db::log_action(&state.db, &actor, "gpo.delete", &guid, Some(id), &result).await;
-    after_gpo_action(&state, &server, result).await
+    after_gpo_change(&state, &server, result.map(|()| guid.clone()), "deleted").await
 }
 
 // ── GPO links page ────────────────────────────────────────────────────────────
