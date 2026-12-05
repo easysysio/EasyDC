@@ -383,6 +383,13 @@ mod tests {
         ctx.insert("without_two_factor", &vec!["admin", "o'neil"]);
         let html = tera().render("server_detail.html", &ctx).expect("renders");
         assert!(html.contains(r#"data-without-two-factor="[&quot;admin&quot;,&quot;o&#x27;neil&quot;]""#), "{}", &html[html.find("id=\"attention\"").unwrap()..][..120]);
+
+        assert!(!html.contains("data-certificate="), "said only when the certificate needs someone");
+        let notice = crate::tls::Notice { kind: "warn", title: "EasyDC's HTTPS certificate expires in 3 days".into(), sub: "Upload a new one.".into() };
+        ctx.insert("certificate_notice", &notice);
+        let html = tera().render("server_detail.html", &ctx).expect("renders");
+        assert!(html.contains("data-certificate=\"{&quot;kind&quot;:&quot;warn&quot;"), "{}", &html[html.find("id=\"attention\"").unwrap()..][..300]);
+        assert!(html.contains("EasyDC&#x27;s HTTPS certificate expires in 3 days"), "the apostrophe is escaped in the attribute");
     }
 }
 

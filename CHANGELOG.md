@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - When EasyDC refuses a DC's certificate because it has expired, every page of that server says so, with the date and how to get a new one. Before, it said the certificate was not trusted or did not match the name. A certificate that is not valid yet is named too, since a wrong clock is the likely cause. The Health page's LDAPS check shows when the certificate is valid from and to, and fails for one that is not valid yet.
+- Each server's Overview tells admins, from 30 days before, that EasyDC's own HTTPS certificate is about to expire, when it is one you uploaded, or when it has. It also says when EasyDC could not renew a certificate it made itself.
 - The LDAPS check reads the certificate of every DC, not only the one in the server's LDAP URL, since EasyDC may use any of them when its own does not answer. It reads them on the port of an `ldaps://` URL, rather than always on 636. A DC that cannot be reached is listed, but does not change the result.
 
 ## [0.7.6] - 2026-12-03

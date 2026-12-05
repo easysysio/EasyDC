@@ -37,7 +37,8 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 - **Warn before EasyDC's own HTTPS certificate expires.** A generated certificate renews
   itself 30 days before it expires, but an uploaded one only shows its expiry on the Settings
   page. Tell admins on the Overview when it expires within 30 days or has expired, as the
-  two-factor notice does.
+  two-factor notice does. **Done**, seen on the Overview with an uploaded certificate of 10
+  days; a generated one is named only when EasyDC failed to renew it.
 
 ### DNS
 

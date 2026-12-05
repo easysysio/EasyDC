@@ -333,15 +333,16 @@ redirects to `https://<host>:3000/`, so firewalls and Docker port mappings stay 
 are, including when you upgrade from a version before 0.6.
 
 **The browser's warning.** On first start EasyDC makes a self-signed certificate and
-renews it itself. Traffic is encrypted, but browsers warn about it because nothing vouches
+renews it itself, 30 days before it expires. If that fails, each server's Overview tells
+admins. Traffic is encrypted, but browsers warn about it because nothing vouches
 for it. To be sure it is really EasyDC before you accept, compare the browser's SHA-256
 fingerprint with the one in the log (`journalctl -u easydc` or `docker logs easydc`).
 
 **Your own certificate.** In **Settings → HTTPS certificate**, choose **Use my
 certificate** and give it the certificate and its private key as PEM files, without a
 passphrase. Put the server's certificate first, then any intermediates. It applies to new
-connections right away, with no restart. EasyDC warns in Settings as it nears expiry, but
-renewing it is up to you. The certificate and key are stored in `easydc.db`, so back that
+connections right away, with no restart. Renewing it is up to you: from 30 days before it
+expires, Settings and each server's Overview say so to admins. The certificate and key are stored in `easydc.db`, so back that
 file up and keep it private.
 
 **Behind a reverse proxy.** [EasyWAF](https://easywaf.easysys.io), Nginx and Caddy all work.

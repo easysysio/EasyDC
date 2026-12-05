@@ -168,6 +168,9 @@ pub async fn server_detail(
             // Only an admin can turn it on for others, so only an admin is told.
             if crate::access::current().admin {
                 ctx.insert("without_two_factor", &db::admins_without_two_factor(&state.db).await);
+                if let Some(notice) = state.tls.as_ref().and_then(|live| crate::tls::notice(&live.info())) {
+                    ctx.insert("certificate_notice", &notice);
+                }
             }
             Html(crate::access::render(&state.tera, "server_detail.html", &ctx)).into_response()
         }

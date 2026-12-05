@@ -93,6 +93,46 @@ pub struct Info {
     pub uploaded: bool,
 }
 
+/// What the Overview tells admins about EasyDC's own certificate.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Notice {
+    /// "fail" or "warn", as the Overview's other lines.
+    pub kind: &'static str,
+    pub title: String,
+    pub sub: String,
+}
+
+/// A notice when the certificate needs someone: an uploaded one near its end
+/// or past it, or a generated one EasyDC failed to renew. A generated one is
+/// renewed every day once it has under 30 days left, so 29 means it failed.
+pub fn notice(info: &Info) -> Option<Notice> {
+    let days = |n: i32| if n == 1 { "1 day".to_string() } else { format!("{n} days") };
+    let (kind, title, sub) = match (info.uploaded, info.expired) {
+        (true, true) => (
+            "fail",
+            "EasyDC's HTTPS certificate has expired".to_string(),
+            format!("It expired on {}, and browsers warn everyone who opens EasyDC. Upload a new one in Settings.", info.not_after),
+        ),
+        (true, false) if info.days_left < RENEW_DAYS => (
+            "warn",
+            format!("EasyDC's HTTPS certificate expires in {}", days(info.days_left)),
+            format!("You uploaded it, so EasyDC cannot renew it. Upload a new one in Settings before {}.", info.not_after),
+        ),
+        (false, true) => (
+            "fail",
+            "EasyDC could not renew its own HTTPS certificate".to_string(),
+            format!("It expired on {}. EasyDC's log says why; restarting EasyDC tries again.", info.not_after),
+        ),
+        (false, false) if info.days_left < RENEW_DAYS - 1 => (
+            "warn",
+            "EasyDC could not renew its own HTTPS certificate".to_string(),
+            format!("It expires in {}. EasyDC's log says why; restarting EasyDC tries again.", days(info.days_left)),
+        ),
+        _ => return None,
+    };
+    Some(Notice { kind, title, sub })
+}
+
 // ── certificates ──────────────────────────────────────────────────────────────
 
 /// The machine's name, for the generated certificate. Only a nicety: a
@@ -431,6 +471,33 @@ fn https_url(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admins_are_told_before_the_certificate_runs_out() {
+        let info = |uploaded: bool, days_left: i32| super::Info {
+            name: "easydc.lab.test".into(),
+            issuer: "Lab CA".into(),
+            names: vec![],
+            not_after: "Jan 15 08:00:00 2027 GMT".into(),
+            days_left,
+            expired: days_left < 0,
+            fingerprint: String::new(),
+            uploaded,
+        };
+        assert_eq!(super::notice(&info(true, 30)), None, "a month left is no news");
+        let soon = super::notice(&info(true, 12)).unwrap();
+        assert_eq!((soon.kind, soon.title.as_str()), ("warn", "EasyDC's HTTPS certificate expires in 12 days"));
+        assert!(soon.sub.contains("before Jan 15 08:00:00 2027 GMT"), "{}", soon.sub);
+        assert_eq!(super::notice(&info(true, 1)).unwrap().title, "EasyDC's HTTPS certificate expires in 1 day");
+        let gone = super::notice(&info(true, -2)).unwrap();
+        assert_eq!((gone.kind, gone.title.as_str()), ("fail", "EasyDC's HTTPS certificate has expired"));
+
+        // A generated one is renewed by EasyDC: news only when that failed.
+        assert_eq!(super::notice(&info(false, 800)), None);
+        assert_eq!(super::notice(&info(false, 29)), None, "renewed within the day");
+        assert_eq!(super::notice(&info(false, 20)).unwrap().title, "EasyDC could not renew its own HTTPS certificate");
+        assert_eq!(super::notice(&info(false, -1)).unwrap().kind, "fail");
+    }
+
     use super::*;
     use axum::routing::get;
     use openssl::ssl::{SslConnector, SslVerifyMode};
