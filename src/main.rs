@@ -27,6 +27,7 @@ mod sshkey;
 mod sites;
 mod spn;
 mod sysvol;
+mod drift;
 mod tls;
 mod totp;
 mod upgrade;
@@ -266,6 +267,7 @@ async fn main() {
         .route("/servers/:id/dns-zones/:zone/delete", post(handlers::ldap_mgmt::dns_zone_delete))
         .route("/servers/:id/gpo", get(handlers::ldap_mgmt::gpo))
         .route("/servers/:id/gpo/new", post(handlers::ldap_mgmt::gpo_create))
+        .route("/servers/:id/gpo/sysvol", get(handlers::ldap_mgmt::gpo_sysvol))
         .route("/servers/:id/gpo/:guid/edit", post(handlers::ldap_mgmt::gpo_update))
         .route("/servers/:id/gpo/:guid/delete", post(handlers::ldap_mgmt::gpo_delete))
         .route("/servers/:id/gpo/:guid/links", get(handlers::ldap_mgmt::gpo_links))

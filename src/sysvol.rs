@@ -22,6 +22,7 @@ use smb2::{
 };
 
 use crate::{
+    drift,
     fsmo::{self, Role},
     ldap::{self, ldap_err, LdapResult},
     models::Server,
@@ -216,6 +217,127 @@ impl Share {
     async fn close(mut self) {
         let _ = self.tree.disconnect(self.client.connection_mut()).await;
     }
+}
+
+// ── what each DC holds ──────────────────────────────────────────────────────
+
+/// How long one DC may take to be read.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// More entries than any real GPO has; past it, a folder is not walked further.
+const MAX_ENTRIES: usize = 5_000;
+
+impl Share {
+    /// Everything inside `root`, without following links. A link is listed
+    /// as an entry, never entered.
+    async fn walk(&mut self, root: &str) -> LdapResult<drift::Copy> {
+        let mut copy = drift::Copy::default();
+        let mut pending = vec![String::new()];
+        while let Some(rel) = pending.pop() {
+            let dir = if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") };
+            let entries = self.client.list_directory(&mut self.tree, &dir).await.map_err(|e| format!("{dir}: {e}"))?;
+            for e in entries {
+                if e.name == "." || e.name == ".." {
+                    continue;
+                }
+                if e.name.contains(['\\', '/']) {
+                    return Err(format!("{dir} holds a name EasyDC will not read: {}", e.name));
+                }
+                let path = if rel.is_empty() { e.name.clone() } else { format!("{rel}/{}", e.name) };
+                let folder = e.is_directory && !e.is_link();
+                if rel.is_empty() && !folder && e.name.eq_ignore_ascii_case("GPT.INI") {
+                    let file = format!("{root}/{}", e.name);
+                    let bytes = self.client.read_file(&mut self.tree, &file).await.map_err(|err| format!("{file}: {err}"))?;
+                    copy.version = drift::gpt_ini_version(&String::from_utf8_lossy(&bytes));
+                }
+                copy.add(drift::Entry { path: path.clone(), size: if folder { 0 } else { e.size }, folder });
+                if copy.entries.len() > MAX_ENTRIES {
+                    return Err(format!("{root} holds more than {MAX_ENTRIES} files and folders, so EasyDC did not compare it."));
+                }
+                if folder {
+                    pending.push(path);
+                }
+            }
+        }
+        Ok(copy)
+    }
+
+    /// The GPO folders in `realm/Policies`, by GUID, and the scripts folder.
+    async fn holding(&mut self, realm: &str) -> LdapResult<drift::Holding> {
+        let policies = format!("{realm}/Policies");
+        if !self.is_folder(&policies).await {
+            return Ok(drift::Holding::Read { gpos: Default::default(), scripts: None, no_policies: true });
+        }
+        let listed = self.client.list_directory(&mut self.tree, &policies).await.map_err(|e| format!("{policies}: {e}"))?;
+        let mut gpos = std::collections::HashMap::new();
+        for e in listed {
+            let Some(guid) = e.name.strip_prefix('{').and_then(|n| n.strip_suffix('}')) else { continue };
+            if !is_guid(guid) || !e.is_directory || e.is_link() {
+                continue;
+            }
+            let copy = self.walk(&format!("{policies}/{}", e.name)).await?;
+            gpos.insert(guid.to_uppercase(), copy);
+        }
+        let scripts_dir = format!("{realm}/scripts");
+        let scripts = if self.is_folder(&scripts_dir).await { Some(self.walk(&scripts_dir).await?) } else { None };
+        Ok(drift::Holding::Read { gpos, scripts, no_policies: false })
+    }
+}
+
+async fn read_one_dc(server: Server, host: String, domain: String, user: String, realm: String) -> drift::Holding {
+    let read = async {
+        if host.is_empty() {
+            return Err("It has no DNS name in the directory, so EasyDC cannot reach it.".to_string());
+        }
+        let mut share = Share::connect(&server, &host, &domain, &user).await?;
+        let holding = share.holding(&realm).await;
+        share.close().await;
+        holding
+    };
+    match tokio::time::timeout(READ_WAIT, read).await {
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => drift::Holding::Unreadable(e),
+        Err(_) => drift::Holding::Unreadable(format!("It did not finish answering within {} seconds.", READ_WAIT.as_secs())),
+    }
+}
+
+/// Read every DC's SYSVOL, all at once, and judge it against the
+/// directory's GPOs. Only reads.
+pub async fn drift_report(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str) -> LdapResult<drift::Report> {
+    let (o, infos, _) = fsmo::overview(conn, base_dn).await?;
+    let pdc = o.roles.iter().find(|h| h.role == Role::Pdc && !h.missing && !h.gone).map(|h| h.dc.clone()).unwrap_or_default();
+    let gpos = ldap::list_gpos(conn, base_dn)
+        .await?
+        .into_iter()
+        .map(|g| drift::DirectoryGpo {
+            guid: g.guid_url.to_uppercase(),
+            name: g.display_name,
+            version: u32::try_from(g.version).unwrap_or(0),
+            path: g.file_sys_path,
+        })
+        .collect::<Vec<_>>();
+    let (domain, user) = who_am_i(conn).await?;
+    let realm = ldap::base_dn_to_domain(base_dn).to_lowercase();
+    let mut reads = tokio::task::JoinSet::new();
+    for (i, dc) in infos.iter().enumerate() {
+        let job = read_one_dc(server.clone(), dc.dns_host_name.clone(), domain.clone(), user.clone(), realm.clone());
+        reads.spawn(async move { (i, job.await) });
+    }
+    let mut held: Vec<Option<drift::Holding>> = vec![None; infos.len()];
+    while let Some(done) = reads.join_next().await {
+        if let Ok((i, h)) = done {
+            held[i] = Some(h);
+        }
+    }
+    let mut dcs: Vec<drift::DcHolding> = infos
+        .iter()
+        .zip(held)
+        .map(|(d, h)| drift::DcHolding {
+            name: d.name.clone(),
+            holding: h.unwrap_or_else(|| drift::Holding::Unreadable("Reading it stopped unexpectedly.".to_string())),
+        })
+        .collect();
+    dcs.sort_by_key(|d| (!d.name.eq_ignore_ascii_case(&pdc), d.name.to_lowercase()));
+    Ok(drift::report(&realm, &pdc, &gpos, &dcs))
 }
 
 /// The PDC emulator, over LDAP and SMB.

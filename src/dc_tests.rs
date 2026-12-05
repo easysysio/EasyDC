@@ -426,3 +426,37 @@ async fn a_gpo_and_its_folder() {
     })
     .await;
 }
+
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn every_dcs_sysvol_is_compared() {
+    in_test_ou(async |server, conn, base_dn, _ou| {
+        let name = unique("EasyDC test GPO ");
+        crate::sysvol::create_gpo(server, conn, base_dn, &name).await?;
+        let report = crate::sysvol::drift_report(server, conn, base_dn).await;
+        let gpos = ldap::list_gpos(conn, base_dn).await?;
+        let guid = gpos.iter().find(|g| g.display_name == name).map(|g| g.guid_url.clone()).ok_or("the new GPO is not listed")?;
+        crate::sysvol::delete_gpo(server, conn, base_dn, &guid).await?;
+        let report = report?;
+        for d in &report.dcs {
+            eprintln!("{}{}: {} {}", d.name, if d.pdc { " (PDC)" } else { "" }, d.error.as_deref().unwrap_or("read"), d.note.as_deref().unwrap_or(""));
+        }
+        for g in &report.gpos {
+            let cells: Vec<String> = g.cells.iter().map(|c| format!("{} {} {}", c.dc, c.label, c.detail)).collect();
+            eprintln!("{} [{}]: {} {:?}", g.name, g.label, cells.join(" | "), g.notes);
+        }
+        eprintln!("scripts: {:?}", report.scripts.iter().map(|c| (&c.dc, c.label)).collect::<Vec<_>>());
+        eprintln!("orphans: {:?}", report.orphans.iter().map(|o| (&o.dc, &o.folder)).collect::<Vec<_>>());
+
+        check!(!report.pdc.is_empty(), "no PDC emulator was named");
+        check!(report.unread().count() == 0, "a DC was not read: {:?}", report.unread().map(|d| (&d.name, &d.error)).collect::<Vec<_>>());
+        let new = report.gpos.iter().find(|g| g.name == name).ok_or("the new GPO is not in the report")?;
+        let on_pdc = new.cells.iter().find(|c| c.dc.eq_ignore_ascii_case(&report.pdc)).ok_or("no cell for the PDC")?;
+        check!(on_pdc.state == crate::drift::State::InSync && on_pdc.reference, "on the PDC it is {} ({})", on_pdc.label, on_pdc.detail);
+        check!(new.notes.is_empty(), "the new GPO has notes: {:?}", new.notes);
+        check!(report.gpos.len() == gpos.len(), "{} GPOs in the report, {} in the directory", report.gpos.len(), gpos.len());
+        Ok(())
+    })
+    .await;
+}

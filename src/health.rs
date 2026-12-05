@@ -144,7 +144,7 @@ impl HealthReport {
 
 /// Every check's id, for what may be hidden. A test keeps it in step with
 /// the checks themselves.
-pub const CHECK_IDS: [&str; 21] = [
+pub const CHECK_IDS: [&str; 22] = [
     "own_dc",
     "clock_skew",
     "functional_levels",
@@ -153,6 +153,7 @@ pub const CHECK_IDS: [&str; 21] = [
     "samba_versions",
     "dns_srv",
     "replication",
+    "sysvol",
     "ldaps",
     "machine_account_quota",
     "anonymous_bind",
@@ -960,6 +961,65 @@ async fn read_certificates(dcs: &[DcInfo], in_use: &str, port: u16) -> Vec<CertR
         .collect()
 }
 
+/// Every DC's SYSVOL against the PDC emulator's. Samba does not replicate
+/// SYSVOL, so a GPO changed on one DC is not on the others until the admin's
+/// own sync copies it.
+fn judge_sysvol(report: LdapResult<crate::drift::Report>) -> CheckResult {
+    let c = CheckResult::new("sysvol", "Replication", "SYSVOL on every DC").link("Open Group Policy", "gpo");
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => return c.skipped(format!("Could not compare SYSVOL: {e}")),
+    };
+    let mut c = c;
+    let mut failed = 0;
+    for g in report.drifted() {
+        let differs: Vec<String> =
+            g.cells.iter().filter(|cell| cell.state.is_drift()).map(|cell| format!("{} on {}", cell.label.to_lowercase(), cell.dc)).collect();
+        if !differs.is_empty() {
+            failed += 1;
+            let sudo = if g.sudo { " (holds sudo rules)" } else { "" };
+            c = c.line(format!("{}{sudo}: {}", g.name, differs.join(", ")));
+        }
+        for note in &g.notes {
+            c = c.line(format!("{}: {note}", g.name));
+        }
+    }
+    let mut warned = report.drifted().any(|g| !g.notes.is_empty());
+    for d in report.unread() {
+        c = c.line(format!("{} could not be read: {}", d.name, d.error.as_deref().unwrap_or("")));
+        warned = true;
+    }
+    for d in &report.dcs {
+        if let Some(n) = &d.note {
+            c = c.line(format!("{}: {n}", d.name));
+        }
+    }
+    for cell in report.scripts.iter().filter(|cell| cell.state.is_drift()) {
+        c = c.line(format!("The scripts folder, which holds logon scripts, is {} on {}", cell.label.to_lowercase(), cell.dc));
+        warned = true;
+    }
+    for o in &report.orphans {
+        c = c.line(format!("{} on {} has no GPO in the directory", o.folder, o.dc));
+        warned = true;
+    }
+    let copy_hint = format!(
+        "Copy SYSVOL from {}, the PDC emulator, to the other DCs with your SYSVOL sync, such as rsync with extended attributes as Samba's wiki describes. If the permissions do not come along, run `samba-tool ntacl sysvolreset` on each DC it copied to.",
+        if report.pdc.is_empty() { "the PDC emulator".to_string() } else { report.pdc.clone() }
+    );
+    let gpos = |n: usize| if n == 1 { "1 GPO".to_string() } else { format!("{n} GPOs") };
+    if failed > 0 {
+        let what = if failed == 1 { "1 GPO is".to_string() } else { format!("{failed} GPOs are") };
+        return c.set(FAIL, format!("{what} not the same on every DC, so clients get different settings depending on the DC they ask")).fix(copy_hint);
+    }
+    if warned {
+        return c.set(WARN, "Every GPO is the same on the DCs that were read, but something needs a look").fix(copy_hint);
+    }
+    if report.dcs.len() < 2 {
+        return c.set(PASS, format!("One DC: {}, matching the directory", gpos(report.gpos.len())));
+    }
+    c.set(PASS, format!("{}, the same on all {} DCs", gpos(report.gpos.len()), report.dcs.len()))
+}
+
 async fn check_ldaps(server: &Server, dcs: &[DcInfo], in_use: &str) -> CheckResult {
     let c = CheckResult::new("ldaps", "Security", "LDAPS availability and certificate");
     if in_use.is_empty() {
@@ -1695,6 +1755,7 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         judge_samba_versions(&crate::samba_version::read(server, &ctx.dcs).await),
         check_fsmo(&mut conn, &ctx).await,
         check_replication(server, &mut conn, &ctx).await,
+        judge_sysvol(crate::sysvol::drift_report(server, &mut conn, &base_dn).await),
         check_dns_records(&ctx).await,
         check_functional_levels(&mut conn).await,
         check_ldaps(server, &ctx.dcs, &in_use).await,
@@ -1798,6 +1859,63 @@ mod hidden_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sysvol(pdc_version: u32, other: Option<u32>, single: bool) -> crate::drift::Report {
+        use crate::drift::*;
+        use std::collections::HashMap;
+        const G: &str = "31B2F340-016D-11D2-945F-00C04FB984F9";
+        let held = |v: Option<u32>| {
+            let gpos = v
+                .map(|v| {
+                    let mut c = Copy { version: Some(v), ..Default::default() };
+                    c.add(Entry { path: "GPT.INI".into(), size: 23, folder: false });
+                    HashMap::from([(G.to_string(), c)])
+                })
+                .unwrap_or_default();
+            Holding::Read { gpos, scripts: None, no_policies: false }
+        };
+        let mut dcs = vec![DcHolding { name: "DC1".into(), holding: held(Some(pdc_version)) }];
+        if !single {
+            dcs.push(DcHolding { name: "DC2".into(), holding: held(other) });
+        }
+        let gpos = [DirectoryGpo { guid: G.into(), name: "Default Domain Policy".into(), version: 3, path: expected_path("lab.test", G) }];
+        report("lab.test", "DC1", &gpos, &dcs)
+    }
+
+    #[test]
+    fn sysvol_fails_when_a_dc_serves_another_copy() {
+        let c = judge_sysvol(Ok(sysvol(3, Some(3), false)));
+        assert_eq!((c.status, c.summary.as_str()), (PASS, "1 GPO, the same on all 2 DCs"));
+
+        let c = judge_sysvol(Ok(sysvol(3, None, false)));
+        assert_eq!(c.status, FAIL);
+        assert_eq!(c.detail, ["Default Domain Policy: missing on DC2"]);
+        assert!(c.remediation.as_deref().unwrap().contains("from DC1, the PDC emulator"));
+
+        let c = judge_sysvol(Ok(sysvol(3, Some(1), false)));
+        assert_eq!((c.status, c.detail[0].as_str()), (FAIL, "Default Domain Policy: older on DC2"));
+
+        // The PDC's GPT.INI disagrees with the directory: a note, so a warning.
+        let c = judge_sysvol(Ok(sysvol(5, Some(5), false)));
+        assert_eq!(c.status, WARN);
+        assert!(c.detail[0].contains("The directory says version 3"), "{:?}", c.detail);
+
+        let c = judge_sysvol(Ok(sysvol(3, None, true)));
+        assert_eq!((c.status, c.summary.as_str()), (PASS, "One DC: 1 GPO, matching the directory"));
+
+        let c = judge_sysvol(Err("no route".into()));
+        assert_eq!(c.status, SKIP);
+    }
+
+    #[test]
+    fn an_unreadable_dc_is_a_warning_never_a_pass() {
+        use crate::drift::*;
+        let mut r = sysvol(3, Some(3), false);
+        r.dcs.push(DcRead { name: "DC3".into(), pdc: false, error: Some("port 445 unreachable".into()), note: None });
+        let c = judge_sysvol(Ok(r));
+        assert_eq!(c.status, WARN);
+        assert_eq!(c.detail, ["DC3 could not be read: port 445 unreachable"]);
+    }
 
     #[test]
     fn generalized_time_parses_to_unix() {

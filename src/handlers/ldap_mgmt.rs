@@ -1284,6 +1284,23 @@ pub async fn gpo(State(state): State<AppState>, Path(id): Path<i64>) -> Response
     }
 }
 
+/// GET (JSON): each DC's SYSVOL against the PDC emulator's, which the GPO
+/// page loads after it is shown: reading every DC over SMB takes seconds.
+pub async fn gpo_sysvol(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return axum::Json(serde_json::json!({ "error": "There is no such server." })).into_response();
+    };
+    let report = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        crate::sysvol::drift_report(&server, &mut conn, &base_dn).await
+    }
+    .await;
+    match report {
+        Ok(r) => axum::Json(r).into_response(),
+        Err(e) => axum::Json(serde_json::json!({ "error": e })).into_response(),
+    }
+}
+
 /// The GPO page, with `flash_error` when an action on it just failed.
 async fn render_gpo(state: &AppState, server: &Server, flash_error: Option<String>) -> Response {
     let list = match ldap::open_after(server, flash_error.as_deref()).await {

@@ -254,6 +254,15 @@ some DCs.
 Samba does not replicate SYSVOL, so a change made on one DC stays there until the admin's own
 sync copies it. EasyDC should show when the DCs disagree. This part is read-only.
 
+**Started:** each DC's SYSVOL is read over SMB, all at once, and every GPO gets a state against
+the PDC emulator's copy, from versions and file lists: the SYSVOL column and a per-DC view on
+the Group Policy page, the summary line, and the *SYSVOL on every DC* health check. It also
+finds folders with no GPO, a wrong stored path, a version in the directory that differs from
+`GPT.INI`, the `scripts` folder, and GPOs with sudo rules. LAB found TESTDC2 with no
+`Policies` folder at all: its SYSVOL was never copied. Still to do: contents (SHA-256) and
+permissions on request, the warning after a change, protecting edits, and the rest of the LAB
+tests below.
+
 - **Compare every DC over SMB**, with the PDC emulator as the reference:
   - each GPO's folder is there;
   - the version in `GPT.INI` matches the directory object;

@@ -22,8 +22,13 @@
 <p class="small text-muted d-flex gap-2 mb-3">
     <i class="bi bi-info-circle" aria-hidden="true"></i>
     <span>A new GPO gets its folder in SYSVOL on the PDC emulator. Samba does not copy SYSVOL between DCs, so with
-    more than one DC, keep using your own SYSVOL sync.</span>
+    more than one DC, keep using your own SYSVOL sync. The SYSVOL column compares each DC's copy with the PDC
+    emulator's.</span>
 </p>
+
+{% if gpos | length > 0 %}
+<div class="alert small d-none js-sysvol-summary" role="status"></div>
+{% endif %}
 
 {% if gpos | length == 0 and not error %}
 <div class="text-center py-5 text-muted">
@@ -46,6 +51,7 @@
                     <th>Name</th>
                     <th class="d-none d-lg-table-cell">GUID</th>
                     <th>Status</th>
+                    <th>SYSVOL</th>
                     <th class="d-none d-md-table-cell">Version</th>
                     <th class="text-end"><span class="visually-hidden">Actions</span></th>
                 </tr>
@@ -66,6 +72,7 @@
                         <span class="badge bg-warning-subtle text-warning-emphasis">{{ gpo.status_label }}</span>
                         {% endif %}
                     </td>
+                    <td class="status-badges js-sysvol"><span class="text-muted small">Checking…</span></td>
                     <td class="text-muted small d-none d-md-table-cell">{{ gpo.version }}</td>
                     <td class="text-end">
                         <div class="btn-group btn-group-sm row-actions row-actions-wide">
@@ -88,7 +95,7 @@
                 </tr>
                 {% endfor %}
                 <tr class="js-no-match d-none">
-                    <td colspan="5" class="text-center text-muted py-4">No GPO matches the search.</td>
+                    <td colspan="6" class="text-center text-muted py-4">No GPO matches the search.</td>
                 </tr>
             </tbody>
         </table>
@@ -114,6 +121,10 @@
         </span>
     </div>
     <div class="panel-body border-top">
+        <div class="panel-section">
+            <h3 class="h6 mb-2">SYSVOL on each DC</h3>
+            <div class="small js-panel-sysvol"><span class="text-muted">Checking…</span></div>
+        </div>
         <form method="post" class="js-gpo-form" data-needs="gpos">
             <div class="panel-section">
                 <div class="mb-3">
@@ -197,7 +208,98 @@
 <script>
 (function () {
     const panel = document.getElementById('gpoPanel');
-    EasyPanel({ table: 'gpos', panel: 'gpoPanel', key: 'gpo', fill: function (row) {
+    // Each DC's SYSVOL, read after the page is shown: it takes seconds.
+    let sysvol = null;
+    const BADGE = {
+        in_sync: 'bg-success-subtle text-success-emphasis',
+        unknown: 'bg-secondary-subtle text-secondary-emphasis',
+        newer: 'bg-warning-subtle text-warning-emphasis',
+        older: 'bg-warning-subtle text-warning-emphasis',
+        different: 'bg-warning-subtle text-warning-emphasis',
+        missing: 'bg-danger-subtle text-danger-emphasis',
+    };
+    function badge(state, text) {
+        const b = document.createElement('span');
+        b.className = 'badge ' + (BADGE[state] || BADGE.unknown);
+        b.textContent = text;
+        return b;
+    }
+    function element(tag, className, text) {
+        const e = document.createElement(tag);
+        if (className) e.className = className;
+        if (text) e.textContent = text;
+        return e;
+    }
+    const gpoOf = row => sysvol && sysvol.gpos && sysvol.gpos.find(g => g.guid.toLowerCase() === (row.dataset.gpo || '').toLowerCase());
+
+    function fillSysvol(row) {
+        const box = panel.querySelector('.js-panel-sysvol');
+        if (!sysvol) return;
+        box.replaceChildren();
+        if (sysvol.error) {
+            box.append(element('span', 'text-muted', 'Not compared: ' + sysvol.error));
+            return;
+        }
+        const gpo = gpoOf(row);
+        if (!gpo) {
+            box.append(element('span', 'text-muted', 'This GPO was not in the comparison. Reload the page.'));
+            return;
+        }
+        if (gpo.sudo && gpo.state !== 'in_sync' && gpo.state !== 'unknown') {
+            box.append(element('div', 'alert alert-danger py-2 px-3 mb-2', 'This GPO holds sudo rules for Linux computers. A rule removed on one DC still gives root through a DC that has the old copy.'));
+        }
+        gpo.notes.forEach(n => box.append(element('div', 'alert alert-warning py-2 px-3 mb-2', n)));
+        const list = element('ul', 'list-unstyled mb-0');
+        gpo.cells.forEach(function (c) {
+            const li = element('li', 'mb-2');
+            const head = element('div', 'd-flex align-items-center gap-2');
+            head.append(element('span', 'fw-medium', c.dc), badge(c.state, c.label));
+            if (c.reference) head.append(element('span', 'text-muted', 'the others are compared with this copy'));
+            li.append(head);
+            if (c.detail) li.append(element('div', 'text-muted', c.detail));
+            list.append(li);
+        });
+        box.append(list);
+    }
+
+    function summarize(report) {
+        const box = document.querySelector('.js-sysvol-summary');
+        if (!box) return;
+        const lines = [];
+        let bad = false;
+        if (report.error) {
+            lines.push('EasyDC could not compare SYSVOL between the DCs: ' + report.error);
+            bad = true;
+        } else {
+            const drifted = report.gpos.filter(g => g.state !== 'in_sync' && g.state !== 'unknown' || g.notes.length);
+            if (drifted.length) {
+                lines.push((drifted.length === 1 ? '1 GPO is' : drifted.length + ' GPOs are') + ' not the same on every DC, or has a problem. Open one to see what differs.');
+                bad = true;
+            }
+            report.dcs.forEach(function (d) {
+                if (d.error) { lines.push(d.name + ' could not be read: ' + d.error); bad = true; }
+                if (d.note) { lines.push(d.name + ': ' + d.note); bad = true; }
+            });
+            report.scripts.filter(c => c.state !== 'in_sync').forEach(function (c) {
+                lines.push('The scripts folder, which holds logon scripts, is ' + c.label.toLowerCase() + ' on ' + c.dc + (c.detail ? ': ' + c.detail : '.'));
+                bad = true;
+            });
+            if (report.orphans.length) {
+                lines.push('Folders in SYSVOL with no GPO in the directory: ' + report.orphans.map(o => o.folder + ' on ' + o.dc).join(', ') + '.');
+                bad = true;
+            }
+            if (!lines.length) {
+                lines.push(report.dcs.length > 1
+                    ? 'Every DC\'s SYSVOL has the same GPOs as ' + report.pdc + ', the PDC emulator.'
+                    : 'SYSVOL on ' + report.pdc + ' matches the directory. With one DC there is nothing to compare.');
+            }
+        }
+        box.classList.remove('d-none');
+        box.classList.add(bad ? 'alert-warning' : 'alert-success');
+        box.replaceChildren(...lines.map(l => element('div', '', l)));
+    }
+
+    const details = EasyPanel({ table: 'gpos', panel: 'gpoPanel', key: 'gpo', fill: function (row) {
         const data = row.dataset;
         panel.querySelector('#gpoPanelTitle').textContent = data.name;
         panel.querySelector('.js-panel-sub').textContent = data.guid;
@@ -215,7 +317,29 @@
         panel.querySelector('.js-guid').textContent = data.guid;
         panel.querySelector('.js-version').textContent = data.version;
         panel.querySelector('.js-path').textContent = data.path || '—';
+        fillSysvol(row);
     } });
+
+    fetch('/servers/{{ server.id }}/gpo/sysvol', { headers: { Accept: 'application/json' } })
+        .then(r => r.json())
+        .catch(() => ({ error: 'EasyDC did not answer.' }))
+        .then(function (report) {
+            sysvol = report;
+            document.querySelectorAll('tr[data-gpo]').forEach(function (row) {
+                const cell = row.querySelector('.js-sysvol');
+                const gpo = gpoOf(row);
+                cell.replaceChildren();
+                if (report.error || !gpo) {
+                    cell.append(badge('unknown', 'Unknown'));
+                    return;
+                }
+                cell.append(badge(gpo.state, gpo.label));
+                if (gpo.notes.length && gpo.state === 'in_sync') cell.append(badge('different', 'Check'));
+                if (gpo.sudo && gpo.state !== 'in_sync' && gpo.state !== 'unknown') cell.append(badge('missing', 'Sudo rules'));
+            });
+            summarize(report);
+            if (details.row) fillSysvol(details.row);
+        });
 })();
 </script>
 

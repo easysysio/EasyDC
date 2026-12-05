@@ -312,6 +312,37 @@ samba-tool gpo dellink "CN=<site>,CN=Sites,CN=Configuration,DC=example,DC=com" "
 
 In a child domain, `CN=Configuration` is under the forest's root domain.
 
+### SYSVOL on each DC
+
+Samba does not replicate SYSVOL, so a GPO changed on one DC stays there until your own sync
+copies it. Until then, a client that asks another DC gets the old settings, or none. The
+**SYSVOL** column compares each DC's copy of every GPO with the PDC emulator's, where GPMC
+edits by default:
+
+| State | Means |
+|---|---|
+| **In sync** | The same version in `GPT.INI`, and the same files with the same sizes |
+| **Older** / **Newer** | A lower or higher version than the PDC emulator's copy |
+| **Different** | The same version with other files, or a version that is ahead in one half (computer or user) and behind in the other |
+| **Missing** | The DC has no folder for the GPO |
+| **Unknown** | The DC could not be read, so nothing is known about it. Never shown as in sync |
+
+Open a GPO to see each DC's state and what differs. The line above the list also names
+folders in SYSVOL with no GPO in the directory, a DC whose SYSVOL was never copied at all, and
+a `scripts` folder (logon scripts) that differs. A GPO's own problems are shown as well: a
+version in the directory that differs from the PDC emulator's `GPT.INI`, which GPMC reports as
+inconsistent, or a stored folder path (`gPCFileSysPath`) that does not match the GPO's GUID.
+EasyDC reads the folder named by the GUID and never follows the stored path.
+
+A GPO that holds sudo rules for Linux computers (`samba-tool gpo manage sudoers`) is marked
+and listed first when it differs, because a rule removed on one DC still gives root through a
+DC with the old copy.
+
+This only reads. EasyDC compares the versions and the file lists, not the files' contents or
+their permissions yet. It reads every DC over SMB (TCP port 445) with the bind account, all at
+once, and gives each DC up to a minute. The **SYSVOL on every DC** health check uses the
+same comparison.
+
 Deleting a GPO removes the object and its folder, **including any settings in it**. EasyDC
 refuses to delete the two default GPOs, or a GPO still linked to the domain, an OU or a site,
 even if the link is disabled. If it cannot check for links, it does not delete the GPO.
@@ -321,7 +352,8 @@ even if the link is disabled. If it cannot check for links, it does not delete t
       able to write to SYSVOL. Without port 445, EasyDC will not create a GPO, because a GPO
       with no folder fails on clients.
     - Samba does not replicate SYSVOL. EasyDC writes to the PDC emulator only, so use your
-      own SYSVOL sync to copy new folders to the other DCs.
+      own SYSVOL sync to copy new folders to the other DCs. The SYSVOL column shows which
+      DCs have them. Comparing needs port 445 on every DC.
     - EasyDC does not edit policy settings (registry values, scripts). Use the Group Policy
       Management Console for that.
 
