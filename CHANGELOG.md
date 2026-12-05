@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- When EasyDC refuses a DC's certificate because it has expired, every page of that server says so, with the date and how to get a new one. Before, it said the certificate was not trusted or did not match the name. A certificate that is not valid yet is named too, since a wrong clock is the likely cause. The Health page's LDAPS check shows when the certificate is valid from and to, and fails for one that is not valid yet.
+
 ## [0.7.6] - 2026-12-03
 
 ### Added

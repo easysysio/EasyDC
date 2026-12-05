@@ -24,6 +24,9 @@ wherever it stops something, and every DC EasyDC may use should be checked.
   which date, and how to replace it (`/var/lib/samba/private/tls/`, then restart samba). Do
   the same for a certificate that is not valid yet, which a wrong clock gives. Still try no
   other DC: it is a setting to fix. Reproduce it on the CI DC with an expired certificate.
+  **Done**, tested with a local TLS server giving an expired, a not yet valid and an untrusted
+  certificate. Samba's own certificate lasts 700 days (LAB, LAB26 and DC1 show it).
+  Still to try on LAB26: that Samba makes a new certificate when the old files are moved out.
 - **Check every DC's certificate**, not just the one in the server's LDAP URL: since 0.7.6
   EasyDC may use any writable DC when its own does not answer. One line per DC, warning 30
   days before a certificate expires and failing when one has. A DC that cannot be reached is

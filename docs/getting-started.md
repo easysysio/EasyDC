@@ -38,6 +38,14 @@ Servers page. If that fails, the message says why and what to change: a wrong pa
 disabled or locked bind account, a certificate this machine does not trust, a wrong port,
 a name not in DNS, or Samba not running on the DC.
 
+**When the DC's certificate expires.** The certificate Samba makes for itself lasts 700
+days. The Health page's LDAPS check warns 30 days before it expires. Once it has, a server
+that checks certificates cannot connect, and every page of that server says the certificate
+expired, and when. To get a new one, move `key.pem`, `cert.pem` and `ca.pem` out of
+`/var/lib/samba/private/tls/` on the DC and restart Samba, which makes new ones. The new
+`ca.pem` is a new CA: install it on the EasyDC machine again, and on any other machine that
+trusted the old one.
+
 The bind account needs read/write access to the parts of the directory you want to manage —
 in practice a member of **Domain Admins** for full use.
 

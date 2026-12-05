@@ -2,6 +2,7 @@ mod access;
 mod assets;
 mod audit;
 mod auth;
+mod certificate;
 mod db;
 mod dc_removal;
 mod dns_rules;

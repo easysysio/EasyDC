@@ -878,46 +878,6 @@ async fn check_replication(server: &Server, conn: &mut ldap3::Ldap, ctx: &Ctx) -
 
 // ── LDAPS ─────────────────────────────────────────────────────────────────────
 
-/// Blocking TLS probe, run off the async runtime. Certificate *trust* is
-/// deliberately not verified — self-signed is normal for Samba and the point
-/// of this check is reachability and expiry, not chain validation.
-fn probe_ldaps(host: String) -> Result<(String, i32), String> {
-    use openssl::asn1::Asn1Time;
-    use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-
-    let addr = format!("{}:636", host)
-        .to_socket_addrs()
-        .map_err(|e| format!("could not resolve {}: {}", host, e))?
-        .next()
-        .ok_or_else(|| format!("no address for {}", host))?;
-
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| format!("port 636 unreachable: {}", e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|e| e.to_string())?;
-    builder.set_verify(SslVerifyMode::NONE);
-    let connector = builder.build();
-    let cfg = connector.configure().map_err(|e| e.to_string())?;
-
-    let ssl = cfg
-        .connect(&host, stream)
-        .map_err(|e| format!("TLS handshake failed: {}", e))?;
-    let cert = ssl
-        .ssl()
-        .peer_certificate()
-        .ok_or_else(|| "server presented no certificate".to_string())?;
-
-    let not_after = cert.not_after();
-    let now = Asn1Time::days_from_now(0).map_err(|e| e.to_string())?;
-    let days = now.diff(not_after).map_err(|e| e.to_string())?.days;
-
-    Ok((not_after.to_string(), days))
-}
-
 async fn check_ldaps(server: &Server) -> CheckResult {
     let c = CheckResult::new("ldaps", "Security", "LDAPS availability and certificate");
 
@@ -926,13 +886,15 @@ async fn check_ldaps(server: &Server) -> CheckResult {
         None => return c.skipped(format!("Could not parse a host from '{}'", server.ldap_url)),
     };
 
+    // Trust is not checked: self-signed is normal for Samba, and this check is
+    // about reaching the DC and the certificate's dates.
     let probe = tokio::task::spawn_blocking({
         let host = host.clone();
-        move || probe_ldaps(host)
+        move || crate::certificate::read(&host, 636, std::time::Duration::from_secs(5))
     })
     .await;
 
-    let (not_after, days) = match probe {
+    let dates = match probe {
         Err(e) => return c.skipped(format!("Probe did not run: {}", e)),
         Ok(Err(e)) => {
             return c
@@ -942,16 +904,21 @@ async fn check_ldaps(server: &Server) -> CheckResult {
         }
         Ok(Ok(v)) => v,
     };
+    judge_ldaps(&dates, crate::db::unix_now(), c)
+}
 
-    let c = c
-        .line(format!("Certificate expires {}", not_after))
-        .line(format!("{} days remaining", days));
-
-    if days <= 0 {
-        c.set(FAIL, "Certificate has expired")
-            .fix("Replace the certificate in `/var/lib/samba/private/tls/` and restart samba. Clients will refuse LDAPS until then.")
+fn judge_ldaps(dates: &crate::certificate::Dates, now: i64, c: CheckResult) -> CheckResult {
+    use crate::certificate::when;
+    let days = dates.days_left(now);
+    let c = c.line(format!("Certificate valid from {} to {}", when(dates.not_before), when(dates.not_after)));
+    if dates.expired(now) {
+        c.set(FAIL, format!("Certificate expired on {}", when(dates.not_after)))
+            .fix("Replace the certificate in `/var/lib/samba/private/tls/` and restart samba. Clients that check it, EasyDC among them, refuse LDAPS until then.")
+    } else if dates.not_yet_valid(now) {
+        c.set(FAIL, format!("Certificate not valid until {}", when(dates.not_before)))
+            .fix("A clock is probably wrong, on the DC or on the machine that made the certificate. Check it with `timedatectl`.")
     } else if days <= 30 {
-        c.set(WARN, format!("Certificate expires in {} days", days))
+        c.set(WARN, format!("Certificate expires in {}", plural(days.max(0) as usize, "day", "days")))
             .fix("Renew before expiry — password resets stop working the moment LDAPS fails.")
     } else {
         c.set(PASS, format!("LDAPS reachable, certificate valid for {} days", days))
@@ -1814,6 +1781,28 @@ mod password_tests {
     use super::*;
     use crate::remediate::PasswordFlagScan;
     use std::collections::HashMap;
+
+    #[test]
+    fn ldaps_certificate_dates() {
+        use crate::certificate::Dates;
+        let (now, day) = (1_800_000_000, 86_400);
+        let judge = |not_before: i64, not_after: i64| {
+            judge_ldaps(&Dates { not_before, not_after }, now, CheckResult::new(CHECK_IDS[8], "Security", "LDAPS"))
+        };
+        let good = judge(now - day, now + 90 * day);
+        assert_eq!((good.status, good.summary.as_str()), (PASS, "LDAPS reachable, certificate valid for 90 days"));
+        assert_eq!(good.detail[0], "Certificate valid from 2027-01-14 08:00 UTC to 2027-04-15 08:00 UTC");
+
+        let soon = judge(now - day, now + 10 * day);
+        assert_eq!((soon.status, soon.summary.as_str()), (WARN, "Certificate expires in 10 days"));
+        let hours = judge(now - day, now + 3600);
+        assert_eq!((hours.status, hours.summary.as_str()), (WARN, "Certificate expires in 0 days"), "not expired yet");
+
+        let gone = judge(now - 400 * day, now - day);
+        assert_eq!((gone.status, gone.summary.as_str()), (FAIL, "Certificate expired on 2027-01-14 08:00 UTC"));
+        let early = judge(now + 2 * day, now + 400 * day);
+        assert_eq!((early.status, early.summary.as_str()), (FAIL, "Certificate not valid until 2027-01-17 08:00 UTC"));
+    }
 
     #[test]
     fn samba_versions() {

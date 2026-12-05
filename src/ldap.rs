@@ -266,6 +266,29 @@ pub(crate) fn url_place(url: &str) -> (String, u16) {
     (host.trim_matches(['[', ']']).to_string(), port)
 }
 
+/// The DC's certificate was refused: not trusted, the wrong name, or out of date.
+fn certificate_refused(e: &ldap3::LdapError) -> bool {
+    match e {
+        ldap3::LdapError::NativeTLS { source } => {
+            let detail = source.to_string();
+            detail.contains("certificate") || detail.contains("verify")
+        }
+        _ => false,
+    }
+}
+
+/// When the DC's certificate was refused, whether its dates are why: asks the
+/// DC once more for it, without checking it, and looks at them.
+async fn refused_for_dates(url: &str, e: &ldap3::LdapError, wait: std::time::Duration) -> Option<String> {
+    if !certificate_refused(e) {
+        return None;
+    }
+    let (host, port) = url_place(url);
+    let asked = host.clone();
+    let dates = tokio::task::spawn_blocking(move || crate::certificate::read(&asked, port, wait)).await.ok()?.ok()?;
+    crate::certificate::date_problem(&host, &dates, crate::db::unix_now())
+}
+
 /// Why EasyDC could not connect to a DC, in words, with what to check.
 fn connect_failed(url: &str, wait: std::time::Duration, e: ldap3::LdapError) -> String {
     use std::io::ErrorKind;
@@ -277,7 +300,7 @@ fn connect_failed(url: &str, wait: std::time::Duration, e: ldap3::LdapError) -> 
         ldap3::LdapError::Io { source } => source,
         ldap3::LdapError::NativeTLS { source } => {
             let detail = source.to_string();
-            return if detail.contains("certificate") || detail.contains("verify") {
+            return if certificate_refused(&e) {
                 format!(
                     "Connection failed: this machine does not trust the certificate of {host}, \
                      or it does not match that name. Samba makes its own certificate, which nothing trusts \
@@ -357,7 +380,14 @@ async fn connect_checked(
             ldap3::drive!(conn);
             Ok(ldap)
         }
-        Err(e) => Err((unreachable(&e), connect_failed(url, wait, e))),
+        Err(e) => {
+            let down = unreachable(&e);
+            let why = match refused_for_dates(url, &e, wait).await {
+                Some(dates) => dates,
+                None => connect_failed(url, wait, e),
+            };
+            Err((down, why))
+        }
     }
 }
 
@@ -6872,5 +6902,34 @@ mod fallback_tests {
         let s = server(9302, "ldap://127.0.0.1:1");
         let Err(e) = open(&s).await else { panic!("nothing listens there") };
         assert!(e.contains("turned the connection away") && !e.contains("other DCs"), "{e}");
+    }
+
+    /// A DC whose certificate has expired: the message says so, and when. It
+    /// is a setting to fix, so no other DC is tried.
+    #[tokio::test]
+    async fn an_expired_certificate_is_named() {
+        use crate::certificate::tests::{certificate, tls_server};
+        let (now, day) = (crate::db::unix_now(), 86_400);
+        let wait = Some(std::time::Duration::from_secs(5));
+        let refusal = |url: String| async move {
+            match connect_checked(&server(9101, &url), &url, wait).await {
+                Ok(_) => panic!("a certificate nothing trusts was accepted"),
+                Err(e) => e,
+            }
+        };
+
+        let (cert, key) = certificate("dc.test", now - 400 * day, now - 2 * day);
+        let (down, why) = refusal(format!("ldaps://127.0.0.1:{}", tls_server(cert, key))).await;
+        assert!(!down, "a certificate is a setting to fix");
+        assert!(why.contains("the certificate of 127.0.0.1 expired on "), "{why}");
+
+        let (cert, key) = certificate("dc.test", now + 2 * day, now + 400 * day);
+        let (_, why) = refusal(format!("ldaps://127.0.0.1:{}", tls_server(cert, key))).await;
+        assert!(why.contains("is not valid until"), "{why}");
+
+        // In date but not trusted: the message about trust, as before.
+        let (cert, key) = certificate("dc.test", now - day, now + 400 * day);
+        let (_, why) = refusal(format!("ldaps://127.0.0.1:{}", tls_server(cert, key))).await;
+        assert!(why.contains("does not trust the certificate of 127.0.0.1"), "{why}");
     }
 }

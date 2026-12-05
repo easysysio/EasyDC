@@ -22,7 +22,7 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Domain** | Functional levels | Domain or forest below 2008 R2 |
 | **Replication** | Replication partners | On every DC: a link with failed attempts or no success for a day fails, one quiet for over an hour or with automatic replication disabled warns, a DC with no inbound partners fails, and a DC EasyDC cannot reach warns. Skipped with a single DC |
 | **DNS** | Service location records | A required record is missing: the `_ldap`, `_kerberos`, `_kpasswd` and `_gc` SRV records, their `_msdcs` forms, each DC's host record, or its `<GUID>._msdcs` CNAME |
-| **Security** | LDAPS | Port 636 unreachable, or the certificate expires within **30 days** (warn) or has expired (fail) |
+| **Security** | LDAPS | Port 636 unreachable, or the certificate expires within **30 days** (warn), has expired, or is not valid yet (fail) |
 | **Security** | Password and lockout policy | No minimum length (fail), or weaker than Samba's defaults — complexity off, no lockout, no history (warn) |
 | **Security** | Machine account quota | `ms-DS-MachineAccountQuota` above 0, so any user can join machines |
 | **Security** | Anonymous LDAP access | `dSHeuristics` allows anonymous operations |
