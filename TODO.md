@@ -301,15 +301,6 @@ tests below.
 - **Find GPOs that do nothing:** no active links, the half with the settings turned off, or
   settings whose client extension is not listed. The last two need the files in SYSVOL.
 
-### Before the sudo rules: test them with SSSD
-
-Samba Conductor's team says SSSD does not apply Samba's sudo rules: each Linux computer also
-needs `samba-gpupdate`, run regularly. They have not tested the two together. On the LAB client
-from `docs/linux-login.md`, add a rule with `samba-tool gpo manage sudoers`. Check what must be
-installed, how it runs regularly, that the rule works, and that removing it takes the right
-away. **Do this before building the feature.** If it works, add the steps to that guide. Do not
-add sudo's own rules to the AD schema: that cannot be undone.
-
 ### Then: edit GPO settings
 
 - **Back up the GPO before each edit**, in a format `samba-tool gpo restore` accepts, and stop
@@ -317,9 +308,6 @@ add sudo's own rules to the AD schema: that cannot be undone.
   admins see or download them, and limit how many are kept.
 - **Start with about ten popular settings**, such as logon scripts, mapped drives and common
   security options.
-- **Sudo rules for Linux computers.** View, add and remove the rules `samba-gpupdate` applies
-  (`samba-tool gpo manage sudoers`). Ask for a password by default, and warn before a
-  `NOPASSWD` rule. Build it only if the test above works, and say what each client needs.
 - **Write them as GPMC does:** the policy files, the version in both `GPT.INI` and the
   directory object, and the client extension lists, or clients silently ignore the change.
 - **Never leave an edit half saved.** Check first that every file and the directory object can
@@ -351,13 +339,55 @@ add sudo's own rules to the AD schema: that cannot be undone.
 
 ## 0.8.x: SSH public keys
 
-With the sudo rules from 0.8.0, one place controls who can log in to Linux servers and what
-they can do there. Samba's schema has no attribute for SSH keys, and `samba-tool` has no
+With the sudo rules (below), one place controls who can log in to Linux servers and what they
+can do there. Samba's schema has no attribute for SSH keys, and `samba-tool` has no
 command for them.
 
 - **A report** of users with keys, flagging disabled accounts that still have them.
 - **Test a key on an account whose password has expired.** Everything else was tested on LAB
   with a real Linux client (see `docs/linux-login.md`).
+
+## 0.8.x: sudo rules from the directory
+
+**Decided on 2026-12-05:** sudo's own `sudoRole` schema, read by SSSD, rather than Samba's GPO
+sudo rules (`samba-tool gpo manage sudoers`). SSSD reads `sudoRole` objects natively, so a
+client joined as in `docs/linux-login.md` needs only `sudo` in SSSD's services and
+`sudoers: files sss` in `nsswitch.conf`. SSSD caches the rules, so they keep working while a DC
+is down, and nothing is in SYSVOL, so nothing can drift. Samba's GPO sudo rules would need
+`samba-gpupdate` on every client and depend on SYSVOL being the same everywhere. Like the SSH
+key attribute, the schema change cannot be undone; this is sudo's own standard schema, and the
+user already accepted one schema change for SSH keys.
+
+- **Test it on LAB first**, on the Linux client: the schema on LAB or LAB26, a rule for a group
+  (`%group`, nested groups too), the two client lines, `sudo -l`, a rule for one host, a rule
+  without a password, a disabled user, and a DC that is down. Time how long adding and removing
+  a rule takes to apply (SSSD's defaults: a smart refresh every 15 minutes, a full one every 6
+  hours) and that `sss_cache -R` makes it immediate. Check what `sudoNotBefore` and
+  `sudoNotAfter` need on the client.
+- **The schema, as for SSH keys:** detect `sudoRole`. Without it, the page is a guide with the
+  schema files made for the forest from sudo's `schema.ActiveDirectory` (the attributes first,
+  then the class, each in a run of its own), applied on the schema master with schema updates
+  allowed. Back up first: it cannot be undone.
+- **A Sudo rules page:** list, add, edit and delete rules, kept in `OU=SUDOers` (made on first
+  use). Rules elsewhere are listed too, since SSSD searches the whole domain by default. For
+  each: a name; who (users and groups picked from the directory); on which hosts (all, or
+  computers from the domain); which commands (all, or absolute paths, with a `!` exclusion
+  shown plainly); run as (root by default); options; order; and valid from and until.
+- **Admins only**, as for SSH keys: a sudo rule is root on the servers it names. Every change
+  in the audit log, with what changed.
+- **Warn before saving** a rule without a password (`!authenticate`), all commands for a big
+  group such as Domain Users, all commands on all hosts, a `!` exclusion (easy to get around:
+  say so), or a user or group that does not exist.
+- **Where people look:** a user's panel shows the rules that reach them, directly or through
+  groups, and where; a computer's panel the rules for that host; a group's panel the rules that
+  name it.
+- **Health checks:** a rule giving all commands to a big group, a rule naming a user or group
+  that no longer exists, a disabled account that a rule still names, a rule past its end date.
+- **Docs:** the client steps in `docs/linux-login.md`, with how long a change takes and
+  `sss_cache -R`, and a section in `docs/managing.md`.
+- **CI:** the DC tests add the schema to the throwaway DCs, then add, change and remove a rule.
+- **Samba's GPO sudo rules** are only shown: SYSVOL drift detection marks the GPOs that hold
+  them. EasyDC does not edit them.
 
 ## 0.8.x: copy a user
 
