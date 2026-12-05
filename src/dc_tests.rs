@@ -201,6 +201,44 @@ async fn a_group_and_its_members() {
 
 #[tokio::test]
 #[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn an_admin_is_named_by_the_group_they_are_directly_in() {
+    in_test_ou(async |_server, conn, base_dn, ou| {
+        let user = unique("eza");
+        ldap::create_user(
+            conn,
+            base_dn,
+            &ldap::NewUser {
+                username: &user,
+                first_name: "",
+                last_name: "",
+                email: "",
+                password: &password(),
+                profile: Default::default(),
+                parent: ou,
+                must_change: false,
+            },
+        )
+        .await?;
+        let dn = format!("CN={user},{ou}");
+        let powerful = ldap::Powerful::read(conn, base_dn).await?;
+        let before = powerful.reason(conn, &dn).await?;
+        check!(before.is_none(), "a new user is already an admin: {before:?}");
+
+        // Domain Admins is in Administrators, so both are true; the direct
+        // one is the clearer.
+        ldap::add_group_member(conn, base_dn, "Domain Admins", &user).await?;
+        let why = powerful.reason(conn, &dn).await;
+        // Out of Domain Admins before anything can fail.
+        ldap::remove_group_member(conn, base_dn, "Domain Admins", &dn).await?;
+        let why = why?;
+        check!(why.as_deref() == Some("is in Domain Admins"), "the guard said {why:?}");
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
 async fn a_password_policy_for_one_user() {
     in_test_ou(async |_server, conn, base_dn, ou| {
         let user = unique("ezp");

@@ -2348,6 +2348,11 @@ impl Powerful {
         None
     }
 
+    /// The first powerful group among these memberOf values.
+    fn direct(&self, member_of: &[String]) -> Option<&str> {
+        self.groups.iter().find(|g| member_of.iter().any(|m| m.eq_ignore_ascii_case(&g.0))).map(|g| g.1.as_str())
+    }
+
     /// Why only an EasyDC admin may change the object at `dn`, if so: it is
     /// a powerful group or account, or is in a powerful group — directly,
     /// through other groups, or through its primary group.
@@ -2382,6 +2387,11 @@ impl Powerful {
             // One question for all of them first; the name only when needed.
             if !matches(ldap, place, &format!("(|{any})")).await? {
                 continue;
+            }
+            // A group it is directly in names it best: a member of Domain
+            // Admins is in Administrators too, through Domain Admins.
+            if let Some(name) = self.direct(&member_of(ldap, place).await?) {
+                return Ok(Some(format!("is in {name}")));
             }
             for (group_dn, name, _) in &self.groups {
                 if matches(ldap, place, &in_chain(group_dn)).await? {
@@ -2452,6 +2462,18 @@ async fn member_entries(ldap: &mut ldap3::Ldap, base_dn: &str, filter: &str) -> 
         .success()
         .map_err(ldap_err)?;
     Ok(entries.into_iter().map(SearchEntry::construct).collect())
+}
+
+/// The groups the object at `dn` is directly in.
+async fn member_of(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResult<Vec<String>> {
+    let (entries, _) = ldap
+        .with_timeout(OP_TIMEOUT)
+        .search(dn, Scope::Base, "(objectClass=*)", vec!["memberOf"])
+        .await
+        .map_err(ldap_err)?
+        .success()
+        .map_err(ldap_err)?;
+    Ok(entries.into_iter().next().map(SearchEntry::construct).and_then(|mut e| e.attrs.remove("memberOf")).unwrap_or_default())
 }
 
 /// In `group_dn`, at any depth (LDAP_MATCHING_RULE_IN_CHAIN).
@@ -6841,6 +6863,17 @@ mod powerful_tests {
         assert!(p.by_sid(Some(&format!("{D}-502")), "513").unwrap().contains("krbtgt"));
         // Another domain's Administrator is not this one's.
         assert_eq!(p.by_sid(Some("S-1-5-21-9-9-9-500"), "513"), None);
+    }
+
+    #[test]
+    fn the_group_it_is_directly_in_is_named() {
+        let p = powerful();
+        // Administrators comes first in the list, but the account is only
+        // in it through Domain Admins.
+        let p = Powerful { groups: p.groups.iter().rev().cloned().collect(), ..p };
+        let member_of = ["CN=Staff,OU=Groups,DC=x".to_string(), "cn=domain admins,cn=users,dc=x".to_string()];
+        assert_eq!(p.direct(&member_of), Some("Domain Admins"));
+        assert_eq!(p.direct(&member_of[..1]), None);
     }
 
     #[test]

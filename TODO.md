@@ -58,7 +58,9 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 - **The last inline styles.** 25 are left; move them into the stylesheet.
 - **Name the group an admin was put in.** The admin guard names the first powerful group it
   finds, so a member of Domain Admins shows as "is in Administrators" (true, through nesting,
-  but less clear). Prefer a group the account is directly in.
+  but less clear). Prefer a group the account is directly in. **Done:** a group the account
+  is directly in is named first; otherwise the first powerful group it is in through others.
+  LAB26 showed the old wording; a DC test now checks it.
 
 ## 0.7.6: another DC when one is down, and the small items
 
