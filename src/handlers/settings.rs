@@ -630,6 +630,35 @@ mod tests {
         assert!(html.contains("alert-success"));
     }
 
+    /// The HTTPS tab and its dialogs are templates of their own: an admin
+    /// gets both, with the script that reads a chosen PEM file.
+    #[test]
+    fn the_https_tab_and_its_dialogs_render() {
+        for uploaded in [false, true] {
+            let mut c = ctx("alice", &["alice"]);
+            c.insert(
+                "tls",
+                &crate::tls::Info {
+                    name: "easydc.lab.test".into(),
+                    issuer: "easydc.lab.test".into(),
+                    names: vec!["easydc.lab.test".into()],
+                    not_after: "2027-12-05".into(),
+                    days_left: 365,
+                    expired: false,
+                    fingerprint: "ab:cd".into(),
+                    uploaded,
+                },
+            );
+            let html = tera().render("settings.html", &c).expect("renders");
+            for want in [r#"id="tabHttps""#, r#"id="certificateModal""#, r#"id="generateModal""#, "js-pem-file", "file.text()"] {
+                assert!(html.contains(want), "{want} is missing (uploaded: {uploaded})");
+            }
+            let replaces = if uploaded { "replaces your certificate" } else { "replaces the current self-signed" };
+            assert!(html.contains(replaces));
+            assert!(html.contains(r#"id="tabAuditLog""#) && html.contains(r#"id="tabAccounts""#));
+        }
+    }
+
     #[test]
     fn every_page_links_to_settings() {
         let c = super::super::servers::tests_support::empty_audit_context();

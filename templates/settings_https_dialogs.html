@@ -1,0 +1,71 @@
+{# Settings: the dialogs that upload or make EasyDC's HTTPS certificate. #}
+{% if tls and access.admin %}
+<div class="modal fade" id="certificateModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <form class="modal-content" method="post" action="/settings/certificate">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-upload me-2"></i>Use my certificate</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted">
+                    PEM files. New connections use the certificate as soon as it is saved, with no restart.
+                </p>
+                <div class="mb-3">
+                    <label class="form-label" for="certPem">Certificate</label>
+                    <input type="file" class="form-control form-control-sm mb-2 js-pem-file" data-target="certPem"
+                        accept=".pem,.crt,.cer,.txt" aria-label="Choose the certificate file">
+                    <textarea class="form-control font-monospace small" id="certPem" name="cert" rows="6" required
+                        spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                    <div class="form-text">The server's certificate first, then any intermediates.</div>
+                </div>
+                <div class="mb-0">
+                    <label class="form-label" for="keyPem">Private key</label>
+                    <input type="file" class="form-control form-control-sm mb-2 js-pem-file" data-target="keyPem"
+                        accept=".pem,.key,.txt" aria-label="Choose the private key file">
+                    <textarea class="form-control font-monospace small" id="keyPem" name="key" rows="6" required
+                        spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+                    <div class="form-text">Without a passphrase. It is stored in EasyDC's database.</div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save certificate</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal fade" id="generateModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form class="modal-content" method="post" action="/settings/certificate/generate">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2"></i>Generate a new certificate</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-0">
+                    {% if tls.uploaded %}This replaces your certificate and its key, which EasyDC does not keep a copy of.
+                    {% else %}This replaces the current self-signed certificate.{% endif %}
+                    Browsers will warn about the new one.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Generate</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<script>
+// A PEM file chosen in the certificate dialog fills in its text box.
+document.querySelectorAll('.js-pem-file').forEach(function (input) {
+    input.addEventListener('change', function () {
+        const file = input.files[0];
+        if (!file) return;
+        file.text().then(text => { document.getElementById(input.dataset.target).value = text; });
+    });
+});
+</script>

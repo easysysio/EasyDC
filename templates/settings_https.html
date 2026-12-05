@@ -1,0 +1,53 @@
+{# Settings: the HTTPS tab. #}
+    <div class="tab-pane {% if tab == "https" %}show active{% endif %}" id="tabHttps" role="tabpanel">
+        <div class="row"><div class="col-lg-8">
+        <div class="card shadow-sm">
+            <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span><i class="bi bi-lock me-2 text-primary"></i><strong>HTTPS certificate</strong></span>
+                {% if tls %}
+                {% if tls.expired %}<span class="badge bg-danger">Expired</span>
+                {% elif tls.days_left < 30 %}<span class="badge bg-warning text-dark">Expires in {{ tls.days_left }} days</span>
+                {% elif tls.uploaded %}<span class="badge bg-success">Your certificate</span>
+                {% else %}<span class="badge bg-light text-secondary border">Self-signed</span>{% endif %}
+                {% endif %}
+            </div>
+            <div class="card-body">
+                {% if tls %}
+                <dl class="row small mb-3">
+                    <dt class="col-sm-3 fw-medium">Issued to</dt>
+                    <dd class="col-sm-9">{{ tls.name }}</dd>
+                    <dt class="col-sm-3 fw-medium">Issued by</dt>
+                    <dd class="col-sm-9">{{ tls.issuer }}</dd>
+                    <dt class="col-sm-3 fw-medium">Valid for</dt>
+                    <dd class="col-sm-9">{{ tls.names | join(sep=", ") }}</dd>
+                    <dt class="col-sm-3 fw-medium">Expires</dt>
+                    <dd class="col-sm-9">{{ tls.not_after }}</dd>
+                    <dt class="col-sm-3 fw-medium">SHA-256</dt>
+                    <dd class="col-sm-9 mb-0"><code class="text-break">{{ tls.fingerprint }}</code></dd>
+                </dl>
+                {% if not tls.uploaded %}
+                <p class="text-muted small">
+                    EasyDC made this certificate itself and renews it, so traffic is encrypted but browsers
+                    warn about it. To remove the warning, use a certificate from your own CA.
+                </p>
+                {% endif %}
+                {% if access.admin %}
+                <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#certificateModal">
+                    <i class="bi bi-upload me-1"></i> Use my certificate&hellip;
+                </button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#generateModal">
+                    <i class="bi bi-arrow-repeat me-1"></i> Generate a new one&hellip;
+                </button>
+                {% else %}
+                <p class="text-muted small mb-0">Only an EasyDC admin can change the certificate.</p>
+                {% endif %}
+                {% else %}
+                <p class="text-muted small mb-0">
+                    HTTPS is turned off with <code>EASYDC_TLS=off</code>, so EasyDC serves plain HTTP.
+                    Keep it behind a reverse proxy that handles TLS.
+                </p>
+                {% endif %}
+            </div>
+        </div>
+        </div></div>
+    </div>

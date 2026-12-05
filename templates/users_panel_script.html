@@ -1,0 +1,315 @@
+{# The Users page: the details panel's Groups, Password and SSH keys tabs.
+   After the page's own script, which defines userPanel and userUrl. #}
+<script>
+// The panel's Groups tab: read when it is opened, changed in place.
+(function () {
+    const modal = userPanel;
+    const list = modal.querySelector('.js-groups-list');
+    const problem = modal.querySelector('.js-groups-error');
+    const input = modal.querySelector('.js-group-name');
+    const addButton = modal.querySelector('.js-group-add');
+    let user = null, dn = null;
+
+    function say(text) {
+        problem.replaceChildren();
+        if (!text) return;
+        const box = document.createElement('div');
+        box.className = 'alert alert-danger py-2 small';
+        box.textContent = text;
+        problem.append(box);
+    }
+    function line(text) {
+        const li = document.createElement('li');
+        li.className = 'list-group-item text-muted small';
+        li.textContent = text;
+        return li;
+    }
+    async function ask(url, body) {
+        const options = { headers: { Accept: 'application/json' } };
+        if (body) Object.assign(options, { method: 'POST', body: new URLSearchParams(body) });
+        try {
+            return await (await fetch(url, options)).json();
+        } catch (e) {
+            // Not an answer from EasyDC: the network, or a sign-in page.
+            return { error: 'EasyDC did not answer as expected.' };
+        }
+    }
+    function show(groups) {
+        list.replaceChildren();
+        if (!groups.length) list.append(line('Not in any group.'));
+        groups.forEach(function (g) {
+            const li = document.createElement('li');
+            li.className = 'list-group-item d-flex align-items-center gap-2';
+            const text = document.createElement('div');
+            text.className = 'me-auto';
+            const name = document.createElement('div');
+            name.className = 'fw-medium';
+            name.textContent = g.name;
+            if (g.primary) {
+                const badge = document.createElement('span');
+                badge.className = 'badge bg-secondary-subtle text-secondary border border-secondary-subtle ms-2';
+                badge.textContent = 'Primary group';
+                name.append(badge);
+            }
+            const where = document.createElement('div');
+            where.className = 'small text-muted';
+            where.textContent = [g.location, g.description].filter(Boolean).join(' · ');
+            text.append(name, where);
+            li.append(text);
+            if (!g.primary) {
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'btn btn-sm btn-outline-danger';
+                remove.dataset.needs = 'groups';
+                remove.title = 'Remove from ' + g.name;
+                remove.setAttribute('aria-label', remove.title);
+                remove.innerHTML = '<i class="bi bi-x-lg"></i>';
+                remove.addEventListener('click', () => change(g.name, 'remove', { member_dn: dn }, remove));
+                li.append(remove);
+            }
+            list.append(li);
+        });
+    }
+    async function load() {
+        say(null);
+        list.replaceChildren(line('Loading…'));
+        const answer = await ask(userUrl(user, 'groups'));
+        if (answer.error) {
+            list.replaceChildren();
+            return say(answer.error);
+        }
+        dn = answer.dn;
+        show(answer.groups);
+    }
+    async function change(group, how, body, button) {
+        button.disabled = true;
+        const answer = await ask(userActions.dataset.groups + segment(group) + '/members/' + how, body);
+        button.disabled = false;
+        if (answer.error) return say(answer.error);
+        if (how === 'add') input.value = '';
+        await load();
+    }
+    addButton.addEventListener('click', function () {
+        const group = input.value.trim();
+        if (group) change(group, 'add', { member: user }, addButton);
+    });
+    input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); addButton.click(); }
+    });
+    modal.addEventListener('easydc:open', function (event) {
+        user = event.detail.dataset.user;
+        dn = null;
+        input.value = '';
+        say(null);
+        list.replaceChildren();
+        // Moving to the next user keeps the tab you were on.
+        if (modal.querySelector('.js-groups-tab').classList.contains('active')) load();
+    });
+    modal.querySelector('.js-groups-tab').addEventListener('show.bs.tab', load);
+})();
+
+// The panel's Password tab: read when it is opened, saved in place.
+(function () {
+    const modal = userPanel;
+    const form = modal.querySelector('.js-password-form');
+    const problem = modal.querySelector('.js-password-error');
+    const save = form.querySelector('.js-password-save');
+    const switches = ['must_change', 'cannot_change', 'never_expires'].map(n => form.elements[n]);
+    let user = null;
+
+    function say(text, ok) {
+        problem.replaceChildren();
+        if (!text) return;
+        const box = document.createElement('div');
+        box.className = 'alert py-2 small ' + (ok ? 'alert-success' : 'alert-danger');
+        box.textContent = text;
+        problem.append(box);
+    }
+    function ready(on) {
+        switches.forEach(s => { s.disabled = !on; });
+        save.disabled = !on;
+    }
+    async function ask(options) {
+        try {
+            return await (await fetch(userUrl(user, 'password-settings'),
+                Object.assign({ headers: { Accept: 'application/json' } }, options))).json();
+        } catch (e) {
+            return { error: 'EasyDC did not answer as expected.' };
+        }
+    }
+    async function load() {
+        ready(false);
+        form.querySelector('.js-last-set').textContent = 'Loading…';
+        form.querySelector('.js-expires').textContent = '';
+        const a = await ask({});
+        if (a.error) {
+            form.querySelector('.js-last-set').textContent = '';
+            return say(a.error);
+        }
+        // A required change clears the time it was last set.
+        form.querySelector('.js-last-set').textContent = a.last_set || (a.must_change ? '—' : 'Never');
+        form.querySelector('.js-expires').textContent =
+            a.must_change ? 'Must be changed at the next sign-in' : (a.expires || '—');
+        form.elements.must_change.checked = a.must_change;
+        form.elements.cannot_change.checked = a.cannot_change;
+        form.elements.never_expires.checked = a.never_expires;
+        ready(true);
+    }
+    form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const body = new URLSearchParams();
+        switches.forEach(s => { if (s.checked) body.append(s.name, 'on'); });
+        ready(false);
+        const a = await ask({ method: 'POST', body: body });
+        if (a.error) {
+            ready(true);
+            return say(a.error);
+        }
+        await load();
+        say('Saved.', true);
+    });
+    modal.addEventListener('easydc:open', function (event) {
+        user = event.detail.dataset.user;
+        say(null);
+        ready(false);
+        if (modal.querySelector('.js-password-tab').classList.contains('active')) load();
+    });
+    modal.querySelector('.js-password-tab').addEventListener('show.bs.tab', function () {
+        say(null);
+        load();
+    });
+})();
+
+// The panel's SSH keys tab: read when it is opened, changed in place.
+(function () {
+    const modal = userPanel;
+    const q = sel => modal.querySelector(sel);
+    const list = q('.js-ssh-list');
+    const problem = q('.js-ssh-error');
+    const text = q('.js-ssh-text');
+    const addButton = q('.js-ssh-add');
+    let user = null, asked = false;
+
+    function say(message, ok) {
+        problem.replaceChildren();
+        if (!message) return;
+        const box = document.createElement('div');
+        box.className = 'alert py-2 small ' + (ok ? 'alert-success' : 'alert-danger');
+        box.textContent = message;
+        problem.append(box);
+    }
+    // The tab is grey until the schema has the attribute. It still opens: the
+    // steps to add it are in it.
+    function mark(ready) {
+        const tab = q('.js-ssh-tab');
+        tab.classList.toggle('text-body-tertiary', !ready);
+        tab.title = ready ? '' : 'The schema needs the SSH key attribute first. Open the tab for the steps.';
+    }
+    async function check() {
+        if (asked) return;
+        asked = true;
+        const a = await ask(userActions.dataset.base.replace(/users\/$/, '') + 'ssh-keys/status');
+        // Not known (the DC did not answer): leave the tab as it is.
+        if (!a.error) mark(a.ready);
+    }
+    function show(setup) {
+        q('.js-ssh-setup').classList.toggle('d-none', !setup);
+        q('.js-ssh-main').classList.toggle('d-none', setup);
+    }
+    async function ask(url, body) {
+        const options = { headers: { Accept: 'application/json' } };
+        if (body) Object.assign(options, { method: 'POST', body: new URLSearchParams(body) });
+        try {
+            return await (await fetch(url, options)).json();
+        } catch (e) {
+            // Not an answer from EasyDC: the network, or a sign-in page.
+            return { error: 'EasyDC did not answer as expected.' };
+        }
+    }
+    function row(k) {
+        const li = document.createElement('li');
+        li.className = 'list-group-item d-flex align-items-start gap-2';
+        const info = document.createElement('div');
+        info.className = 'me-auto name-break';
+        const head = document.createElement('div');
+        head.className = 'fw-medium';
+        head.textContent = k.comment || 'No comment';
+        const kind = document.createElement('span');
+        kind.className = 'badge bg-secondary-subtle text-secondary border border-secondary-subtle ms-2';
+        kind.textContent = k.label;
+        head.append(kind);
+        const print = document.createElement('div');
+        print.className = 'small text-muted font-monospace text-break';
+        print.textContent = k.fingerprint;
+        info.append(head, print);
+        if (k.problem) {
+            const why = document.createElement('div');
+            why.className = 'small text-danger-emphasis';
+            why.textContent = k.problem;
+            info.append(why);
+        }
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn btn-sm btn-outline-danger flex-shrink-0';
+        remove.dataset.needs = 'admin';
+        remove.title = 'Remove this key';
+        remove.setAttribute('aria-label', 'Remove the key ' + k.fingerprint);
+        remove.innerHTML = '<i class="bi bi-x-lg"></i>';
+        remove.addEventListener('click', async function () {
+            remove.disabled = true;
+            const a = await ask(userUrl(user, 'ssh-keys/remove'), { fingerprint: k.fingerprint });
+            remove.disabled = false;
+            if (a.error) return say(a.error);
+            await load();
+            say('Removed.', true);
+        });
+        li.append(info, remove);
+        return li;
+    }
+    async function load() {
+        say(null);
+        list.replaceChildren();
+        const a = await ask(userUrl(user, 'ssh-keys'));
+        if (a.error) return say(a.error);
+        mark(a.ready);
+        if (!a.ready) {
+            q('.js-ssh-attribute-file').href = a.ldif.attribute;
+            q('.js-ssh-class-file').href = a.ldif.class;
+            // A change stopped half way may have left the attribute in.
+            q('.js-ssh-attribute-done').classList.toggle('d-none', !a.has_attribute);
+            q('.js-ssh-attribute-step').classList.toggle('text-muted', a.has_attribute);
+            q('.js-ssh-dcs').href = a.dcs;
+            return show(true);
+        }
+        show(false);
+        if (!a.keys.length) {
+            const none = document.createElement('li');
+            none.className = 'list-group-item text-muted small';
+            none.textContent = 'No SSH keys.';
+            list.append(none);
+        }
+        a.keys.forEach(k => list.append(row(k)));
+    }
+    addButton.addEventListener('click', async function () {
+        if (!text.value.trim()) return say('Paste the public key first.');
+        addButton.disabled = true;
+        const a = await ask(userUrl(user, 'ssh-keys/add'), { key: text.value });
+        addButton.disabled = false;
+        if (a.error) return say(a.error);
+        text.value = '';
+        await load();
+        say('Added ' + a.key.label + ' key ' + a.key.fingerprint + '.', true);
+    });
+    modal.addEventListener('easydc:open', function (event) {
+        user = event.detail.dataset.user;
+        text.value = '';
+        say(null);
+        list.replaceChildren();
+        show(false);
+        check();
+        // Moving to the next user keeps the tab you were on.
+        if (q('.js-ssh-tab').classList.contains('active')) load();
+    });
+    q('.js-ssh-tab').addEventListener('show.bs.tab', load);
+})();
+</script>

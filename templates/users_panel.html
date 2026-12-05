@@ -1,0 +1,263 @@
+{# The Users page: the details panel, and the Reset password and Delete dialogs.
+   Its tabs' scripts are in users_panel_script.html. #}
+<!-- ── The details panel, Reset password and Delete: one of each ── -->
+<div id="userActions" data-base="/servers/{{ server.id }}/users/" data-qs="{{ view_qs }}" data-groups="/servers/{{ server.id }}/groups/">
+<div class="offcanvas offcanvas-end app-panel" id="userPanel" tabindex="-1" aria-labelledby="userPanelTitle" data-bs-scroll="true" data-bs-backdrop="false">
+    <div class="offcanvas-header">
+        <span class="avatar avatar-lg js-panel-avatar" aria-hidden="true"></span>
+        <div class="min-w-0 flex-grow-1">
+            <h2 class="offcanvas-title h5 text-truncate" id="userPanelTitle"></h2>
+            <div class="small text-muted text-truncate js-who"></div>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close details"></button>
+    </div>
+    <div class="panel-status status-badges js-panel-status"></div>
+    <div class="small text-muted panel-seen js-panel-seen"></div>
+    <div class="panel-actions" data-needs="users">
+        <form method="post" class="js-panel-toggle"><input type="hidden" name="enable"><button type="submit" class="btn btn-outline-secondary btn-sm"></button></form>
+        <form method="post" class="js-panel-unlock d-none"><button type="submit" class="btn btn-outline-secondary btn-sm"><i class="bi bi-unlock me-1" aria-hidden="true"></i>Unlock</button></form>
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#resetUserModal"><i class="bi bi-key me-1" aria-hidden="true"></i>Reset password</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm js-panel-move"><i class="bi bi-folder-symlink me-1" aria-hidden="true"></i>Move</button>
+        <button type="button" class="btn btn-outline-danger btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#deleteUserModal"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+    </div>
+<ul class="nav nav-tabs" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button type="button" class="nav-link active js-details-tab" data-bs-toggle="tab"
+                        data-bs-target="#editDetails" role="tab" aria-controls="editDetails">Details</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button type="button" class="nav-link js-groups-tab" data-bs-toggle="tab"
+                        data-bs-target="#editGroups" role="tab" aria-controls="editGroups">Groups</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button type="button" class="nav-link js-password-tab" data-bs-toggle="tab"
+                        data-bs-target="#editPassword" role="tab" aria-controls="editPassword">Password</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button type="button" class="nav-link js-ssh-tab" data-bs-toggle="tab"
+                        data-bs-target="#editSshKeys" role="tab" aria-controls="editSshKeys">SSH keys</button>
+                </li>
+            </ul>
+            <div class="tab-content panel-body">
+            <div class="tab-pane fade show active" id="editDetails" role="tabpanel">
+                <form method="post" data-path="edit" data-needs="users">
+                    <div class="panel-section">
+                        <div class="row">
+                            <div class="col mb-3">
+                                <label class="form-label">First Name</label>
+                                <input type="text" name="first_name" class="form-control">
+                            </div>
+                            <div class="col mb-3">
+                                <label class="form-label">Last Name</label>
+                                <input type="text" name="last_name" class="form-control">
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Email</label>
+                            <input type="email" name="email" class="form-control">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Description</label>
+                            <input type="text" name="description" class="form-control" maxlength="1024">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">New Password</label>
+                            <input type="password" name="password" class="form-control"
+                                placeholder="Leave blank to keep current">
+                        </div>
+                        <h6 class="text-muted text-uppercase small mt-2 mb-3">Profile</h6>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Job Title</label>
+                                <input type="text" name="title" class="form-control" maxlength="128">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Department</label>
+                                <input type="text" name="department" class="form-control" maxlength="64">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Office</label>
+                                <input type="text" name="office" class="form-control" maxlength="128">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Manager</label>
+                                <input type="text" name="manager" class="form-control" list="userDirectory"
+                                    placeholder="Username">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Phone</label>
+                                <input type="tel" name="phone" class="form-control" maxlength="64">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Mobile</label>
+                                <input type="tel" name="mobile" class="form-control" maxlength="64">
+                            </div>
+                        </div>
+                        <div class="mb-1">
+                            <label class="form-label">Account Expires</label>
+                            <input type="date" name="expires" class="form-control w-auto">
+                            <div class="form-text">
+                                Leave blank for never. The account can be used until the end of this day (UTC).
+                            </div>
+                        </div>
+                    </div>
+                    <div class="panel-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save Changes</button>
+                    </div>
+                </form>
+            </div>
+            <div class="tab-pane fade" id="editGroups" role="tabpanel">
+                <div class="panel-section">
+                    <div class="js-groups-error"></div>
+                    <ul class="list-group mb-3 js-groups-list"></ul>
+                    <label class="form-label" for="editGroupName">Add to a group</label>
+                    <div class="input-group" data-needs="groups">
+                        <input type="text" id="editGroupName" class="form-control js-group-name" list="groupNames"
+                            autocomplete="off" placeholder="Group name">
+                        <button type="button" class="btn btn-outline-primary js-group-add">
+                            <i class="bi bi-plus-lg me-1"></i>Add
+                        </button>
+                    </div>
+                    <div class="form-text">
+                        Changes are made at once. The groups the user is directly in are listed; the
+                        primary group is kept on the user itself, so it is not removed here.
+                    </div>
+                </div>
+                <div class="panel-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
+                </div>
+            </div>
+            <div class="tab-pane fade" id="editPassword" role="tabpanel">
+                <form class="js-password-form" data-needs="users">
+                    <div class="panel-section">
+                        <div class="js-password-error"></div>
+                        <dl class="row small mb-3">
+                            <dt class="col-sm-4 fw-normal text-muted">Password last set</dt>
+                            <dd class="col-sm-8 js-last-set"></dd>
+                            <dt class="col-sm-4 fw-normal text-muted">Password expires</dt>
+                            <dd class="col-sm-8 js-expires"></dd>
+                        </dl>
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" role="switch" id="pwMustChange" name="must_change">
+                            <label class="form-check-label" for="pwMustChange">User must change password at next sign-in</label>
+                        </div>
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" role="switch" id="pwCannotChange" name="cannot_change">
+                            <label class="form-check-label" for="pwCannotChange">User cannot change password</label>
+                        </div>
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" role="switch" id="pwNeverExpires" name="never_expires">
+                            <label class="form-check-label" for="pwNeverExpires">Password never expires</label>
+                        </div>
+                        <div class="form-text">
+                            To set a new password, use <strong>Reset password</strong> at the top of this panel.
+                        </div>
+                    </div>
+                    <div class="panel-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
+                        <button type="submit" class="btn btn-primary js-password-save">Save</button>
+                    </div>
+                </form>
+            </div>
+            <div class="tab-pane fade" id="editSshKeys" role="tabpanel">
+                <div class="panel-section">
+                    <div class="js-ssh-error"></div>
+                    <div class="js-ssh-setup d-none">
+                        <p class="small">SSSD reads a user's SSH keys from an attribute on the user. This domain's schema does not have it yet. Add it once, on the DC that holds the <a href="#" class="js-ssh-dcs">schema master</a> role.</p>
+                        <p class="small text-danger-emphasis"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>A schema change cannot be undone. Back that DC up first.</p>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <a class="btn btn-outline-secondary btn-sm js-ssh-attribute-file" href="#"><i class="bi bi-download me-1" aria-hidden="true"></i>1. The attribute file</a>
+                            <a class="btn btn-outline-secondary btn-sm js-ssh-class-file" href="#"><i class="bi bi-download me-1" aria-hidden="true"></i>2. The class file</a>
+                        </div>
+                        <ol class="small ps-3 mb-0">
+                            <li class="mb-2">Back up the DC, or snapshot its virtual machine. For example: <code class="user-select-all">samba-tool domain backup offline --targetdir=/root/backup</code></li>
+                            <li class="mb-2">Copy both files to that DC, and stop Samba there: <code class="user-select-all">systemctl stop samba-ad-dc</code> (the unit is <code>samba</code> on RHEL).</li>
+                            <li class="mb-2 js-ssh-attribute-step">Apply the attribute file: <code class="user-select-all d-block text-break">ldbmodify -H /var/lib/samba/private/sam.ldb easydc-ssh-keys-1-attribute.ldif --option="dsdb:schema update allowed"=true</code>
+                                <span class="d-block text-success-emphasis js-ssh-attribute-done d-none"><i class="bi bi-check-circle me-1" aria-hidden="true"></i>Already in the schema: skip this step.</span></li>
+                            <li class="mb-2">Then, as a second run, the class file. It names the attribute, so it cannot go in the same run: <code class="user-select-all d-block text-break">ldbmodify -H /var/lib/samba/private/sam.ldb easydc-ssh-keys-2-class.ldif --option="dsdb:schema update allowed"=true</code></li>
+                            <li class="mb-2">Start Samba again: <code class="user-select-all">systemctl start samba-ad-dc</code>. The other DCs get the change by replication; restart Samba on one that still does not offer SSH keys.</li>
+                            <li>Reload this page.</li>
+                        </ol>
+                    </div>
+                    <div class="js-ssh-main d-none">
+                        <ul class="list-group mb-3 js-ssh-list"></ul>
+                        <div data-needs="admin">
+                            <label class="form-label small" for="sshKeyText">Add a key</label>
+                            <textarea class="form-control font-monospace small js-ssh-text" id="sshKeyText" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"
+                                placeholder="ssh-ed25519 AAAA… name@host"></textarea>
+                            <div class="form-text">Paste the one line in the <code>.pub</code> file. Never paste a private key.</div>
+                            <button type="button" class="btn btn-primary btn-sm mt-2 js-ssh-add">Add key</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="panel-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
+                </div>
+            </div>
+            </div>
+</div>
+
+<div class="modal fade" id="resetUserModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">
+                    <i class="bi bi-key me-1"></i> Reset Password — <span class="js-who"></span>
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form method="post" data-path="reset-password">
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">New Password <span class="text-danger">*</span></label>
+                        <input type="password" name="password" class="form-control" required>
+                        <div class="form-text">Requires LDAPS for password operations</div>
+                    </div>
+                    <div class="form-check">
+                        <input type="checkbox" name="force_change" class="form-check-input"
+                            id="forceChange" checked>
+                        <label class="form-check-label" for="forceChange">
+                            User must change password at next logon
+                        </label>
+                    </div>
+                    <div class="form-text mt-3"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Samba still accepts the old password for NTLM sign-ins for an hour by default. If someone else knows it, disable the account for that hour too.</div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Reset Password</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="deleteUserModal" tabindex="-1">
+    <div class="modal-dialog modal-sm">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title text-danger">
+                    <i class="bi bi-trash me-1"></i> Delete User
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                Permanently delete <strong class="js-who"></strong>?
+                This cannot be undone.
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary btn-sm"
+                    data-bs-dismiss="modal">Cancel</button>
+                <form method="post" data-path="delete" class="d-inline">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+</div>

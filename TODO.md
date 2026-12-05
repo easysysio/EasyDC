@@ -54,7 +54,10 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 ### Code
 
 - **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
-  file.
+  file. **Done:** Users (1165 lines by then) is five files, none over 320 lines: the page, its
+  dialogs, the details panel, the panel's tab scripts, and import. Settings is five: the page,
+  and the Accounts, HTTPS and Audit log tabs and the certificate dialogs. The pages render the
+  same, apart from separate script tags.
 - **The last inline styles.** 25 are left; move them into the stylesheet. **Done:** they are
   classes in easydc.css, OU depths included (to 12 levels), and a test keeps style attributes
   out of the templates.
