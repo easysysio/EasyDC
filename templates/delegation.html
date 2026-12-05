@@ -20,7 +20,7 @@
 {% if ous and ous | length > 0 %}
 <form method="get" class="d-flex flex-wrap gap-2 align-items-center mb-3">
     <label for="ouPick" class="form-label mb-0 fw-medium">OU</label>
-    <select id="ouPick" name="dn" class="form-select" style="max-width: 28rem;" onchange="this.form.submit()">
+    <select id="ouPick" name="dn" class="form-select mw-28r" onchange="this.form.submit()">
         {% for ou in ous %}
         <option value="{{ ou.dn }}"{% if ou.dn == dn %} selected{% endif %}>{% for i in range(end=ou.depth) %}&nbsp;&nbsp;&nbsp;{% endfor %}{{ ou.name }}</option>
         {% endfor %}

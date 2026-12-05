@@ -8,7 +8,7 @@
     </button>
     <ul class="dropdown-menu ou-menu">
         {% for node in tree %}
-        <li><a href="{{ node.href }}" class="dropdown-item{% if node.active %} active{% endif %}" style="padding-left: {{ node.depth * 0.9 + 1 }}rem;"{% if node.active %} aria-current="true"{% endif %}>
+        <li><a href="{{ node.href }}" class="dropdown-item indent-{% if node.depth > 12 %}12{% else %}{{ node.depth }}{% endif %}{% if node.active %} active{% endif %}"{% if node.active %} aria-current="true"{% endif %}>
             <i class="bi {% if node.depth == 0 %}bi-diagram-3{% elif node.is_ou %}bi-folder2{% else %}bi-folder{% endif %}" aria-hidden="true"></i>
             <span class="text-truncate">{{ node.name }}</span><span class="count">{{ node.count }}</span>
         </a></li>

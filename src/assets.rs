@@ -85,6 +85,20 @@ mod tests {
         }
     }
 
+    /// Styles belong in the stylesheet, where a page's look is in one place.
+    #[test]
+    fn templates_have_no_style_attributes() {
+        for entry in std::fs::read_dir("templates").unwrap() {
+            let path = entry.unwrap().path();
+            let html = std::fs::read_to_string(&path).unwrap();
+            assert!(!html.contains(" style=\""), "{} has a style attribute: use a class in easydc.css", path.display());
+        }
+        // The OU lists cap their depth at 12; the stylesheet must go as deep.
+        let css = Assets::get("app/easydc.css").unwrap();
+        let css = std::str::from_utf8(&css.data).unwrap();
+        assert!(css.contains(".row-name.indent-12 ") && css.contains(".dropdown-item.indent-12 "));
+    }
+
     #[test]
     fn licenses_are_not_served() {
         assert!(Assets::get("vendor/bootstrap-5.3.0/LICENSE").is_none());

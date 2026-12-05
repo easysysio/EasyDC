@@ -339,7 +339,7 @@ mod tests {
         let flat = html.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains(&format!(r#"data-check="delegation" data-fingerprint="{}""#, "ab".repeat(16))));
         assert_eq!(flat.matches("data-bs-target=\"#hideModal\"").count(), 1, "only the shown warning can be hidden");
-        assert!(flat.contains(r#"data-status="hidden" style="display:none""#));
+        assert!(flat.contains(r#"class="list-group-item py-3 d-none" data-status="hidden""#));
         assert!(flat.contains(r#"action="/servers/1/health/show""#));
         assert!(flat.contains(r#"name="check" value="anonymous_bind""#));
         assert!(flat.contains("Hidden 1"));

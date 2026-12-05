@@ -54,7 +54,7 @@
             <tbody data-paged="ous" data-search-input="listSearch">
                 {% for ou in ou_nodes %}
                 <tr data-ou="{{ ou.dn }}" data-name="{{ ou.name }}" data-description="{{ ou.description }}" data-search="{{ ou.name }} {{ ou.description }} {{ ou.dn }}">
-                    <td><div class="row-name" style="padding-left: {{ ou.depth * 1.25 }}rem;"><span class="avatar" aria-hidden="true"><i class="bi bi-folder2"></i></span><div class="min-w-0"><button type="button" class="row-open js-open-row">{{ ou.name }}</button></div></div></td>
+                    <td><div class="row-name indent-{% if ou.depth > 12 %}12{% else %}{{ ou.depth }}{% endif %}"><span class="avatar" aria-hidden="true"><i class="bi bi-folder2"></i></span><div class="min-w-0"><button type="button" class="row-open js-open-row">{{ ou.name }}</button></div></div></td>
                     <td class="d-none d-md-table-cell text-muted small">{{ ou.description }}</td>
                     <td class="font-monospace small text-muted text-break d-none d-lg-table-cell">{{ ou.dn }}</td>
                     <td class="text-end text-nowrap" data-needs="ous">

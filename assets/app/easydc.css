@@ -186,6 +186,51 @@ nav[aria-label="breadcrumb"].mb-4 { margin-bottom: .75rem !important; }
 
 .min-w-0 { min-width: 0; }
 
+/* Sizes the pages use, here rather than in style attributes. */
+.w-2r { width: 2rem; }
+.w-6r { width: 6rem; }
+.w-18r { width: 18rem; }
+.w-8p { width: 8%; }
+.w-12p { width: 12%; }
+.w-15p { width: 15%; }
+.w-18p { width: 18%; }
+.mw-9r { max-width: 9rem; }
+.mw-16r { max-width: 16rem; }
+.mw-18r { max-width: 18rem; }
+.mw-28r { max-width: 28rem; }
+.min-w-14r { min-width: 14rem; }
+.scroll-14r { max-height: 14rem; overflow-y: auto; }
+.text-xs { font-size: .8rem; }
+.btn-close-xs { font-size: .55rem; }
+.skip-link { z-index: 1100; }
+
+/* An OU's depth in the OUs list and the OU menu, to 12 levels; deeper ones
+   are shown at 12. */
+.row-name.indent-1 { padding-left: 1.25rem; }
+.row-name.indent-2 { padding-left: 2.5rem; }
+.row-name.indent-3 { padding-left: 3.75rem; }
+.row-name.indent-4 { padding-left: 5rem; }
+.row-name.indent-5 { padding-left: 6.25rem; }
+.row-name.indent-6 { padding-left: 7.5rem; }
+.row-name.indent-7 { padding-left: 8.75rem; }
+.row-name.indent-8 { padding-left: 10rem; }
+.row-name.indent-9 { padding-left: 11.25rem; }
+.row-name.indent-10 { padding-left: 12.5rem; }
+.row-name.indent-11 { padding-left: 13.75rem; }
+.row-name.indent-12 { padding-left: 15rem; }
+.dropdown-item.indent-1 { padding-left: 1.9rem; }
+.dropdown-item.indent-2 { padding-left: 2.8rem; }
+.dropdown-item.indent-3 { padding-left: 3.7rem; }
+.dropdown-item.indent-4 { padding-left: 4.6rem; }
+.dropdown-item.indent-5 { padding-left: 5.5rem; }
+.dropdown-item.indent-6 { padding-left: 6.4rem; }
+.dropdown-item.indent-7 { padding-left: 7.3rem; }
+.dropdown-item.indent-8 { padding-left: 8.2rem; }
+.dropdown-item.indent-9 { padding-left: 9.1rem; }
+.dropdown-item.indent-10 { padding-left: 10rem; }
+.dropdown-item.indent-11 { padding-left: 10.9rem; }
+.dropdown-item.indent-12 { padding-left: 11.8rem; }
+
 /* ── avatars, page heads, chips ──────────────────────────────────────────── */
 
 .avatar {
@@ -314,6 +359,9 @@ tr:hover .row-actions, tr:focus-within .row-actions, tr.is-open .row-actions, .r
 .detail-list { display: grid; grid-template-columns: minmax(7rem, auto) minmax(0, 1fr); gap: .55rem 1rem; }
 .detail-list dt { font-weight: 400; color: var(--ed-muted); }
 .detail-list dd { margin: 0; overflow-wrap: anywhere; }
+
+.panel-note { padding: .5rem 1.25rem .75rem; }
+.panel-seen { padding: 0 1.5rem 0 1.25rem; }
 
 /* ── the overview ────────────────────────────────────────────────────────── */
 

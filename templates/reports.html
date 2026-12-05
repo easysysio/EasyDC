@@ -45,14 +45,14 @@
                     <form method="get" action="/servers/{{ server.id }}/reports" class="d-flex align-items-center gap-2">
                         <input type="hidden" name="report" value="{{ report_key }}">
                         <label class="small text-nowrap" for="reportDays">{% if report_key == "inactive" %}No sign-in for{% else %}Expires within{% endif %}</label>
-                        <input type="number" class="form-control form-control-sm" style="width: 6rem" id="reportDays" name="days"
+                        <input type="number" class="form-control form-control-sm w-6r" id="reportDays" name="days"
                             value="{{ days }}" min="{{ days_min }}" max="{{ days_max }}" required>
                         <span class="small">days</span>
                         <button type="submit" class="btn btn-primary btn-sm">Apply</button>
                     </form>
                     {% endif %}
                     {% if table.rows | length > 0 %}
-                    <input type="search" id="reportSearch" class="form-control form-control-sm ms-md-auto" style="max-width: 16rem"
+                    <input type="search" id="reportSearch" class="form-control form-control-sm ms-md-auto mw-16r"
                         placeholder="Filter this report" aria-label="Filter this report">
                     {% endif %}
                 </div>

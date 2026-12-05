@@ -15,7 +15,7 @@
                 {% if failures %}checked{% endif %}>
             <label class="form-check-label small" for="failuresOnly">Failures only</label>
         </div>
-        <div class="input-group input-group-sm" style="width:18rem">
+        <div class="input-group input-group-sm w-18r">
             <input type="search" name="q" value="{{ q }}" class="form-control"
                 placeholder="Search actor, action, target, reason…" aria-label="Search the audit log">
             <button class="btn btn-outline-secondary" type="submit" aria-label="Search"><i class="bi bi-search"></i></button>
@@ -49,12 +49,12 @@
         <table class="table table-hover align-middle mb-0" id="auditTable">
             <thead class="table-light">
                 <tr>
-                    <th style="width:15%">Time</th>
-                    <th style="width:12%">Actor</th>
-                    <th style="width:18%">Action</th>
+                    <th class="w-15p">Time</th>
+                    <th class="w-12p">Actor</th>
+                    <th class="w-18p">Action</th>
                     <th>Target</th>
-                    <th style="width:12%">Server</th>
-                    <th style="width:8%">Result</th>
+                    <th class="w-12p">Server</th>
+                    <th class="w-8p">Result</th>
                 </tr>
             </thead>
             <tbody>
@@ -63,7 +63,7 @@
                     <td class="text-muted small ts" data-ts="{{ e.ts }}">{{ e.ts }}</td>
                     <td class="fw-medium">{{ e.actor }}</td>
                     <td class="font-monospace small">{{ e.action }}</td>
-                    <td class="text-break" style="min-width: 14rem;">
+                    <td class="text-break min-w-14r">
                         {{ e.target }}
                         {% if e.detail %}
                         <div class="{% if e.result == 'failure' %}text-danger{% else %}text-muted{% endif %} small">{{ e.detail }}</div>

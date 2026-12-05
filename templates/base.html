@@ -445,7 +445,7 @@
     </script>
 </head>
 <body{% if access %} data-access="{{ access | json_encode }}"{% endif %}{% if server and server.id %} class="app-in-server"{% endif %}>
-    <a class="visually-hidden-focusable btn btn-primary position-absolute m-2" style="z-index: 1100" href="#main">Skip to content</a>
+    <a class="visually-hidden-focusable btn btn-primary position-absolute m-2 skip-link" href="#main">Skip to content</a>
     <div class="app-shell"{% if server and server.id %} data-server="{{ server.id }}"{% endif %}>
         {% include "sidebar.html" %}
         <div class="app-body">
@@ -462,7 +462,7 @@
                     <button type="button" class="app-icon-btn" id="themeToggle" aria-label="Switch theme"><i class="bi bi-moon" aria-hidden="true"></i></button>
                     <div class="dropdown">
                         <button type="button" class="app-account" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Your account">
-                            <i class="bi bi-person-circle fs-5" aria-hidden="true"></i><span class="d-none d-sm-inline-block text-truncate" style="max-width: 9rem">{{ access.username | default(value="Account") }}</span><i class="bi bi-chevron-down small" aria-hidden="true"></i>
+                            <i class="bi bi-person-circle fs-5" aria-hidden="true"></i><span class="d-none d-sm-inline-block text-truncate mw-9r">{{ access.username | default(value="Account") }}</span><i class="bi bi-chevron-down small" aria-hidden="true"></i>
                         </button>
                         <ul class="dropdown-menu dropdown-menu-end">
                             <li><a class="dropdown-item" href="/account"><i class="bi bi-key me-2"></i>Change password</a></li>

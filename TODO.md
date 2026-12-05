@@ -55,7 +55,9 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 
 - **Split the largest templates.** Users (992 lines) and Settings (592) still do too much in one
   file.
-- **The last inline styles.** 25 are left; move them into the stylesheet.
+- **The last inline styles.** 25 are left; move them into the stylesheet. **Done:** they are
+  classes in easydc.css, OU depths included (to 12 levels), and a test keeps style attributes
+  out of the templates.
 - **Name the group an admin was put in.** The admin guard names the first powerful group it
   finds, so a member of Domain Admins shows as "is in Administrators" (true, through nesting,
   but less clear). Prefer a group the account is directly in. **Done:** a group the account
