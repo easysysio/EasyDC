@@ -279,6 +279,98 @@ async fn a_dns_record_added_and_removed() {
     .await;
 }
 
+/// When a dynamic update removes a name's last record, Samba keeps the name
+/// with one type 0 record and `dNSTombstoned`, and DNS no longer answers for
+/// it. Adding or editing a record must bring the name back, as Samba's own
+/// update does. The test makes such a name with LDAP, in the form Samba
+/// 4.19.5 left on LAB.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_name_samba_tombstoned_takes_records_again() {
+    use ldap3::Mod;
+    use std::collections::HashSet;
+
+    /// Samba's tombstone record: type 0, holding when the name was removed.
+    fn tombstone() -> Vec<u8> {
+        let nttime = (crate::db::unix_now() as u64 + 11_644_473_600) * 10_000_000;
+        let mut r = vec![8, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0];
+        r.extend([0u8; 12]);
+        r.extend(nttime.to_le_bytes());
+        r
+    }
+
+    /// The name's state: still marked deleted, and whether a tombstone is left.
+    async fn state(conn: &mut ldap3::Ldap, dn: &str) -> LdapResult<(String, bool)> {
+        let (entries, _) = conn
+            .search(dn, Scope::Base, "(objectClass=dnsNode)", vec!["dNSTombstoned", "dnsRecord"])
+            .await
+            .and_then(|r| r.success())
+            .map_err(|e| e.to_string())?;
+        let e = SearchEntry::construct(entries.into_iter().next().ok_or("the name is gone")?);
+        let flag = e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("dNSTombstoned")).and_then(|(_, v)| v.first().cloned());
+        let records = e.bin_attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("dnsRecord")).map(|(_, v)| v.clone()).unwrap_or_default();
+        Ok((flag.unwrap_or_default(), records.iter().any(|r| r.len() >= 4 && r[2] == 0 && r[3] == 0)))
+    }
+
+    in_test_ou(async |_server, conn, base_dn, _ou| {
+        let domain = ldap::base_dn_to_domain(base_dn).to_lowercase();
+        let zone = ldap::find_zone_dn(conn, base_dn, &domain).await?;
+        let node = unique("eztomb");
+        let dn = format!("DC={node},{zone}");
+        let made = conn
+            .add(
+                &dn,
+                vec![
+                    ("objectClass".as_bytes().to_vec(), HashSet::from([b"top".to_vec(), b"dnsNode".to_vec()])),
+                    ("dc".as_bytes().to_vec(), HashSet::from([node.as_bytes().to_vec()])),
+                    ("dnsRecord".as_bytes().to_vec(), HashSet::from([tombstone()])),
+                    ("dNSTombstoned".as_bytes().to_vec(), HashSet::from([b"TRUE".to_vec()])),
+                ],
+            )
+            .await
+            .and_then(|r| r.success());
+        check!(made.is_ok(), "the DC refused the tombstoned name: {made:?}");
+
+        let steps = async {
+            let listed = |nodes: &[ldap::DnsNode]| nodes.iter().find(|n| n.name.eq_ignore_ascii_case(&node)).cloned();
+            check!(listed(&ldap::list_dns_records(conn, &zone).await?).is_none(), "a deleted name with no records is listed");
+
+            ldap::add_dns_record(conn, &zone, &node, "A", "192.0.2.20", 300).await?;
+            let (flag, left) = state(conn, &dn).await?;
+            check!(flag.eq_ignore_ascii_case("FALSE") && !left, "adding left the name deleted: {flag}, tombstone left: {left}");
+            let found = listed(&ldap::list_dns_records(conn, &zone).await?).ok_or("the name is not listed after adding")?;
+            check!(!found.tombstoned && found.records.len() == 1, "listed as {found:?}");
+
+            // As an earlier EasyDC left such names: a record beside the tombstone.
+            let damaged = conn
+                .modify(
+                    &dn,
+                    vec![
+                        Mod::Add(b"dnsRecord".to_vec(), HashSet::from([tombstone()])),
+                        Mod::Replace(b"dNSTombstoned".to_vec(), HashSet::from([b"TRUE".to_vec()])),
+                    ],
+                )
+                .await
+                .and_then(|r| r.success());
+            check!(damaged.is_ok(), "could not mark the name deleted again: {damaged:?}");
+            let found = listed(&ldap::list_dns_records(conn, &zone).await?).ok_or("a deleted name with a record is not listed")?;
+            check!(found.tombstoned, "it is not marked as not served");
+
+            ldap::edit_dns_record(conn, &zone, &node, &found.records[0].raw_hex, "192.0.2.21", 300).await?;
+            let (flag, left) = state(conn, &dn).await?;
+            check!(flag.eq_ignore_ascii_case("FALSE") && !left, "editing left the name deleted: {flag}, tombstone left: {left}");
+            let found = listed(&ldap::list_dns_records(conn, &zone).await?).ok_or("the name is not listed after editing")?;
+            check!(found.records.iter().any(|r| r.value == "192.0.2.21"), "listed as {found:?}");
+            Ok(())
+        }
+        .await;
+        // The name is outside the OU: remove it whatever happened.
+        let _ = conn.delete(&dn).await;
+        steps
+    })
+    .await;
+}
+
 /// A GPO is an object and a folder in SYSVOL, written over SMB. Creating it
 /// checks that the DC kept the folder's permissions on every part of it.
 #[tokio::test]

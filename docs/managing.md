@@ -249,6 +249,13 @@ adds a missing DC record back by itself, usually within 10 minutes, but it may n
 wrong one. Other names starting with `_`, such as DKIM, DMARC and ACME records, are ordinary
 records.
 
+**A name Samba deleted.** When a client removes its last record through a dynamic update, or
+scavenging removes it, Samba keeps the name but marks it deleted, and DNS no longer answers for
+it. Adding a record to such a name brings it back, as Samba's own updates do. Before 0.7.7,
+EasyDC added the record without bringing the name back: the record was not listed, and DNS did
+not answer for it. Such a name is listed with **Not served**; adding a record to it, or editing
+one of its records, brings it back with every record it holds.
+
 Internal zones such as `_msdcs` and `RootDNSServers` are hidden from the list. Errors
 returned by the server are shown on the page rather than swallowed.
 

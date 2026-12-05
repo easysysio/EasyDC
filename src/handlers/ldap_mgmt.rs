@@ -2569,9 +2569,28 @@ mod dns_zone_tests {
                     ttl: 900,
                     raw_hex: "abcd".to_string(),
                 }],
+                tombstoned: false,
             }],
         );
         c
+    }
+
+    #[test]
+    fn a_name_samba_deleted_says_it_is_not_served() {
+        let mut ctx = zone_ctx("printer", "A", "192.0.2.5");
+        let html = tera().render("dns_zone.html", &ctx).unwrap();
+        assert!(!html.contains("Not served"));
+        let record = crate::ldap::DnsRecord {
+            node_name: "printer".into(),
+            record_type: "A".into(),
+            value: "192.0.2.5".into(),
+            ttl: 900,
+            raw_hex: "abcd".into(),
+        };
+        ctx.insert("nodes", &vec![crate::ldap::DnsNode { name: "printer".into(), records: vec![record], tombstoned: true }]);
+        let html = tera().render("dns_zone.html", &ctx).unwrap();
+        assert!(html.contains("Not served"), "the badge is shown");
+        assert!(html.contains("Samba treats this name as deleted"), "and says why");
     }
 
     #[test]

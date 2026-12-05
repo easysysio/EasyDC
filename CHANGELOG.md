@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A record added to a name Samba had marked deleted was never served. When a client removes a name's last record through a dynamic update, or scavenging does, Samba keeps the name marked deleted. EasyDC added the new record beside that mark, so the record was not listed and DNS did not answer for it. Adding or editing a record now brings the name back, as Samba's own updates do. A name left that way by an earlier version is listed with **Not served**, and adding or editing one of its records brings it back.
+
 ### Changed
 - When EasyDC refuses a DC's certificate because it has expired, every page of that server says so, with the date and how to get a new one. Before, it said the certificate was not trusted or did not match the name. A certificate that is not valid yet is named too, since a wrong clock is the likely cause. The Health page's LDAPS check shows when the certificate is valid from and to, and fails for one that is not valid yet.
 - Each server's Overview tells admins, from 30 days before, that EasyDC's own HTTPS certificate is about to expire, when it is one you uploaded, or when it has. It also says when EasyDC could not renew a certificate it made itself.

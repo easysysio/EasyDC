@@ -82,6 +82,7 @@
                         <span class="badge bg-secondary-subtle text-secondary-emphasis">{{ record.record_type }}</span>
                         {% endif %}
                         {% if need %}<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="{{ need }}"><i class="bi bi-hdd-rack me-1" aria-hidden="true"></i>DC</span>{% endif %}
+                        {% if node.tombstoned %}<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="Samba treats this name as deleted, so DNS does not answer for it. Adding a record to it, or editing this one, brings the name back."><i class="bi bi-eye-slash me-1" aria-hidden="true"></i>Not served</span>{% endif %}
                     </td>
                     <td class="font-monospace small text-break">{{ record.value }}</td>
                     <td class="text-muted small d-none d-md-table-cell">{{ record.ttl }}s</td>

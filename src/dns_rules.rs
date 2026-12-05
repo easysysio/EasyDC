@@ -178,6 +178,7 @@ mod tests {
         DnsNode {
             name: name.into(),
             records: vec![DnsRecord { node_name: name.into(), record_type: rtype.into(), value: value.into(), ttl: 900, raw_hex: String::new() }],
+            tombstoned: false,
         }
     }
 

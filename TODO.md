@@ -42,11 +42,14 @@ wherever it stops something, and every DC EasyDC may use should be checked.
 
 ### DNS
 
-- **A name Samba tombstoned.** When a name's last record is removed through DNS (scavenging,
-  `samba-tool dns delete`), Samba keeps the name with `dNSTombstoned=TRUE`. EasyDC's record
-  list skips such names, and adding a record to one adds it beside the tombstone without
-  clearing the flag, so the new record may not be listed. Reproduce it on the CI DC with
-  `samba-tool dns delete`, then clear the flag and the tombstone when adding.
+- **A name Samba tombstoned.** When a name's last record is removed through a dynamic update
+  or scavenging, Samba keeps the name with `dNSTombstoned=TRUE` and one type 0 record.
+  EasyDC's record list skips such names, and adding a record to one adds it beside the
+  tombstone without clearing the flag, so the new record is not listed or served. **Done:**
+  reproduced on LAB with `nsupdate -g` (`samba-tool dns delete` deletes the whole name
+  instead, on 4.19.5). Adding or editing now removes the tombstone and sets the flag to FALSE
+  in the same change; a name already damaged is listed as **Not served**. Checked with `dig`
+  on both LAB DCs, and a DC test makes the same state for CI.
 
 ### Code
 

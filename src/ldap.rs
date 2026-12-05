@@ -3549,6 +3549,44 @@ pub struct DnsRecord {
 pub struct DnsNode {
     pub name: String,
     pub records: Vec<DnsRecord>,
+    /// Samba treats the name as deleted (`dNSTombstoned`), so DNS does not
+    /// answer for these records. Listed only when it still has some: an
+    /// earlier EasyDC added records to such names without bringing them back.
+    pub tombstoned: bool,
+}
+
+/// A record Samba leaves when a name's last record is removed through DNS:
+/// type 0, holding the time it was removed.
+fn is_tombstone_record(raw: &[u8]) -> bool {
+    raw.len() >= 4 && u16::from_le_bytes([raw[2], raw[3]]) == 0
+}
+
+/// The changes that bring a name Samba tombstoned back, sent with the change
+/// that gives it a record, as Samba's own DNS update does: the tombstone
+/// record goes, and the name is no longer marked deleted.
+fn untombstone(node: &SearchEntry) -> Vec<Mod<Vec<u8>>> {
+    let raw = node.bin_attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("dnsRecord")).map(|(_, v)| v.as_slice()).unwrap_or_default();
+    let tombstones: HashSet<Vec<u8>> = raw.iter().filter(|r| is_tombstone_record(r)).cloned().collect();
+    let flagged = attr(node, "dNSTombstoned").eq_ignore_ascii_case("TRUE");
+    let mut mods = Vec::new();
+    if !tombstones.is_empty() {
+        mods.push(Mod::Delete(sv("dnsRecord"), tombstones));
+    }
+    if flagged {
+        mods.push(Mod::Replace(sv("dNSTombstoned"), HashSet::from([sv("FALSE")])));
+    }
+    mods
+}
+
+/// The name's entry, for [`untombstone`]; None when there is no such name.
+async fn dns_node(ldap: &mut ldap3::Ldap, node_dn: &str) -> Option<SearchEntry> {
+    ldap.with_timeout(OP_TIMEOUT)
+        .search(node_dn, Scope::Base, "(objectClass=dnsNode)", vec!["dc", "dnsRecord", "dNSTombstoned"])
+        .await
+        .ok()
+        .and_then(|r| r.success().ok())
+        .and_then(|(e, _)| e.into_iter().next())
+        .map(SearchEntry::construct)
 }
 
 // ── zone discovery ────────────────────────────────────────────────────────────
@@ -3635,8 +3673,8 @@ pub async fn list_dns_records(
         .search(
             zone_dn,
             Scope::OneLevel,
-            "(&(objectClass=dnsNode)(!(dNSTombstoned=TRUE)))",
-            vec!["dc", "dnsRecord"],
+            "(objectClass=dnsNode)",
+            vec!["dc", "dnsRecord", "dNSTombstoned"],
         )
         .await
         .map_err(ldap_err)?
@@ -3673,10 +3711,12 @@ pub async fn list_dns_records(
                 })
                 .collect();
 
-            if records.is_empty() && raw_records.is_empty() {
+            let tombstoned = attr(&e, "dNSTombstoned").eq_ignore_ascii_case("TRUE");
+            // A deleted name is shown only if it still has records.
+            if (records.is_empty() && raw_records.is_empty()) || (tombstoned && records.is_empty()) {
                 None
             } else {
-                Some(DnsNode { name, records })
+                Some(DnsNode { name, records, tombstoned })
             }
         })
         .collect();
@@ -3707,19 +3747,10 @@ pub async fn add_dns_record(
     let record_bytes = build_dns_record_binary(record_type, value, ttl)?;
     let node_dn = format!("DC={},{}", dn_escape(node_name), zone_dn);
 
-    // Check if the node already exists
-    let exists = ldap
-        .with_timeout(OP_TIMEOUT)
-        .search(&node_dn, Scope::Base, "(objectClass=dnsNode)", vec!["dc"])
-        .await
-        .ok()
-        .and_then(|r| r.success().ok())
-        .map(|(e, _)| !e.is_empty())
-        .unwrap_or(false);
-
-    if exists {
-        let mods: Vec<Mod<Vec<u8>>> =
-            vec![Mod::Add(sv("dnsRecord"), HashSet::from([record_bytes]))];
+    if let Some(node) = dns_node(ldap, &node_dn).await {
+        // A name Samba tombstoned is brought back in the same change.
+        let mut mods: Vec<Mod<Vec<u8>>> = vec![Mod::Add(sv("dnsRecord"), HashSet::from([record_bytes]))];
+        mods.extend(untombstone(&node));
         ldap.with_timeout(OP_TIMEOUT).modify(&node_dn, mods)
             .await
             .map_err(ldap_err)?
@@ -4493,10 +4524,14 @@ pub async fn edit_dns_record(
         return Ok(false);
     }
     let node_dn = format!("DC={},{}", dn_escape(node_name), zone_dn);
-    let mods: Vec<Mod<Vec<u8>>> = vec![
+    let mut mods: Vec<Mod<Vec<u8>>> = vec![
         Mod::Delete(sv("dnsRecord"), HashSet::from([old])),
         Mod::Add(sv("dnsRecord"), HashSet::from([new])),
     ];
+    // Editing a record of a name Samba tombstoned brings the name back.
+    if let Some(node) = dns_node(ldap, &node_dn).await {
+        mods.extend(untombstone(&node));
+    }
     let res = ldap.with_timeout(OP_TIMEOUT).modify(&node_dn, mods).await.map_err(ldap_err)?;
     match res.rc {
         0 => Ok(true),
@@ -6931,5 +6966,49 @@ mod fallback_tests {
         let (cert, key) = certificate("dc.test", now - day, now + 400 * day);
         let (_, why) = refusal(format!("ldaps://127.0.0.1:{}", tls_server(cert, key))).await;
         assert!(why.contains("does not trust the certificate of 127.0.0.1"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod tombstone_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// The name as Samba 4.19.5 left it on LAB after a dynamic update removed
+    /// its last record: one type 0 record, and dNSTombstoned.
+    const TOMBSTONE: &str = "08000000050000006e000000000000000000000000000000fe4f40a7b684dd01";
+    /// The A record an earlier EasyDC then added beside it.
+    const A_RECORD: &str = "0400010005f00000000000000000012c0000000000000000c0a80760";
+
+    fn node(records: &[&str], flag: Option<&str>) -> SearchEntry {
+        let mut attrs = HashMap::from([("dc".to_string(), vec!["tombtest2".to_string()])]);
+        if let Some(f) = flag {
+            attrs.insert("dNSTombstoned".to_string(), vec![f.to_string()]);
+        }
+        SearchEntry {
+            dn: "DC=tombtest2,DC=lab.test,CN=MicrosoftDNS,DC=DomainDnsZones,DC=lab,DC=test".into(),
+            attrs,
+            bin_attrs: HashMap::from([("dnsRecord".to_string(), records.iter().map(|h| from_hex(h).unwrap()).collect())]),
+        }
+    }
+
+    #[test]
+    fn a_tombstone_is_type_0() {
+        assert!(is_tombstone_record(&from_hex(TOMBSTONE).unwrap()));
+        assert!(!is_tombstone_record(&from_hex(A_RECORD).unwrap()));
+        let (t, v, ttl) = parse_dns_record_binary(&from_hex(A_RECORD).unwrap()).unwrap();
+        assert_eq!((t.as_str(), v.as_str(), ttl), ("A", "192.168.7.96", 300));
+        assert_eq!(parse_dns_record_binary(&from_hex(TOMBSTONE).unwrap()), None, "never listed as a record");
+    }
+
+    #[test]
+    fn a_tombstoned_name_is_brought_back() {
+        let mods = untombstone(&node(&[TOMBSTONE, A_RECORD], Some("TRUE")));
+        assert_eq!(mods.len(), 2, "{mods:?}");
+        assert!(matches!(&mods[0], Mod::Delete(a, v) if a == b"dnsRecord" && v == &HashSet::from([from_hex(TOMBSTONE).unwrap()])));
+        assert!(matches!(&mods[1], Mod::Replace(a, v) if a == b"dNSTombstoned" && v == &HashSet::from([b"FALSE".to_vec()])));
+
+        assert!(untombstone(&node(&[A_RECORD], None)).is_empty(), "an ordinary name is left alone");
+        assert!(untombstone(&node(&[A_RECORD], Some("FALSE"))).is_empty(), "Samba leaves FALSE on a name it brought back");
     }
 }
