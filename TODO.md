@@ -260,7 +260,7 @@ the Group Policy page, the summary line, and the *SYSVOL on every DC* health che
 finds folders with no GPO, a wrong stored path, a version in the directory that differs from
 `GPT.INI`, the `scripts` folder, and GPOs with sudo rules. LAB found TESTDC2 with no
 `Policies` folder at all: its SYSVOL was never copied. Still to do: contents (SHA-256) and
-permissions on request, protecting edits, and the rest of the LAB tests below. **The warning
+permissions on request, protecting edits, and the LAB tests left below. **The warning
 after a change is done:** after a create or delete, the page names the DCs without the change,
 from the same comparison.
 
@@ -292,7 +292,13 @@ from the same comparison.
   sync only if people ask, because a bad sync can damage policies on every DC.
 - **Test on LAB:** a GPO on one DC only, a changed file, an older version, wrong permissions,
   a leftover folder, a DC that is down, a GPO edited in GPMC (not drift once synced), and a
-  GPO whose stored path is wrong.
+  GPO whose stored path is wrong. **Done on 2026-12-07**, with TESTDC's `Policies` copied to
+  TESTDC2 over SMB, owner, group and DACL included: a GPO on one DC only (missing), a newer
+  and an older `GPT.INI`, an extra file and a changed size (different), a leftover folder (and
+  the warning after deleting a GPO whose folder TESTDC2 still had), and a wrong
+  `gPCFileSysPath`. Each was undone, and LAB is in sync. **Left:** wrong permissions and a
+  file changed at the same size, which need the comparison on request; a DC that is down,
+  which needs Samba stopped on TESTDC2; and GPMC, which needs Windows.
 
 ### Next: GPO links, and GPOs that do nothing
 

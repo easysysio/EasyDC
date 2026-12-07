@@ -1017,7 +1017,8 @@ fn judge_sysvol(report: LdapResult<crate::drift::Report>) -> CheckResult {
     if report.dcs.len() < 2 {
         return c.set(PASS, format!("One DC: {}, matching the directory", gpos(report.gpos.len())));
     }
-    c.set(PASS, format!("{}, the same on all {} DCs", gpos(report.gpos.len()), report.dcs.len()))
+    let on = if report.dcs.len() == 2 { "both DCs".to_string() } else { format!("all {} DCs", report.dcs.len()) };
+    c.set(PASS, format!("{}, the same on {on}", gpos(report.gpos.len())))
 }
 
 async fn check_ldaps(server: &Server, dcs: &[DcInfo], in_use: &str) -> CheckResult {
@@ -1885,7 +1886,7 @@ mod tests {
     #[test]
     fn sysvol_fails_when_a_dc_serves_another_copy() {
         let c = judge_sysvol(Ok(sysvol(3, Some(3), false)));
-        assert_eq!((c.status, c.summary.as_str()), (PASS, "1 GPO, the same on all 2 DCs"));
+        assert_eq!((c.status, c.summary.as_str()), (PASS, "1 GPO, the same on both DCs"));
 
         let c = judge_sysvol(Ok(sysvol(3, None, false)));
         assert_eq!(c.status, FAIL);
