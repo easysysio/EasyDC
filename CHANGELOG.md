@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - After you create or delete a GPO, the Group Policy page names the DCs that do not have the change yet.
 - A GPO's details can compare its contents and permissions on every DC, on request: each file by SHA-256, which finds a file changed without changing its size, and the owner and access list of every file and folder, with who has which rights on one DC and not another. Files over 16 MB are compared by size only.
 
+### Security
+- Updated `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.7.7] - 2026-12-05
 
 ### Fixed
