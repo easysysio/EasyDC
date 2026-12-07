@@ -325,6 +325,7 @@ edits by default:
 | **Older** / **Newer** | A lower or higher version than the PDC emulator's copy |
 | **Different** | The same version with other files, or a version that is ahead in one half (computer or user) and behind in the other |
 | **Missing** | The DC has no folder for the GPO |
+| **Other permissions** | The same files, but another owner or access list. Only the comparison of contents and permissions (below) finds it |
 | **Unknown** | The DC could not be read, so nothing is known about it. Never shown as in sync |
 
 Open a GPO to see each DC's state and what differs. The line above the list also names
@@ -343,10 +344,23 @@ A GPO that holds sudo rules for Linux computers (`samba-tool gpo manage sudoers`
 and listed first when it differs, because a rule removed on one DC still gives root through a
 DC with the old copy.
 
-This only reads. EasyDC compares the versions and the file lists, not the files' contents or
-their permissions yet. It reads every DC over SMB (TCP port 445) with the bind account, all at
+The list compares the versions and the file lists, which is quick. To compare more, open a
+GPO and click **Compare contents and permissions**. EasyDC then reads every file of that GPO
+on every DC and compares, with the PDC emulator's copy:
+
+- each file's contents, by SHA-256, so a file changed without changing its size is found. Sync
+  tools change timestamps, so EasyDC does not compare them. A file over 16 MB is compared by
+  size only, and listed as not compared;
+- the owner and the access list of the GPO's folder and of every file and folder in it. A DC
+  where they differ shows **Other permissions**, with who has which rights on one DC and not
+  the other, such as "Machine: Authenticated Users has read and execute on DC1, not here".
+
+This reads one GPO at a time, gives each DC up to two minutes, and is never run by the page or
+the health check on their own.
+
+This only reads. It reads every DC over SMB (TCP port 445) with the bind account, all at
 once, and gives each DC up to a minute. The **SYSVOL on every DC** health check uses the
-same comparison.
+same comparison as the list.
 
 Deleting a GPO removes the object and its folder, **including any settings in it**. EasyDC
 refuses to delete the two default GPOs, or a GPO still linked to the domain, an OU or a site,

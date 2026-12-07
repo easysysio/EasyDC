@@ -259,8 +259,12 @@ the PDC emulator's copy, from versions and file lists: the SYSVOL column and a p
 the Group Policy page, the summary line, and the *SYSVOL on every DC* health check. It also
 finds folders with no GPO, a wrong stored path, a version in the directory that differs from
 `GPT.INI`, the `scripts` folder, and GPOs with sudo rules. LAB found TESTDC2 with no
-`Policies` folder at all: its SYSVOL was never copied. Still to do: contents (SHA-256) and
-permissions on request, protecting edits, and the LAB tests left below. **The warning
+`Policies` folder at all: its SYSVOL was never copied. **Contents and permissions on request
+are done:** a button in a GPO's details reads every file's SHA-256 and every owner and access
+list on every DC, tested on LAB with a file changed at the same size and Authenticated Users
+taken off `Machine` on TESTDC2 (both found, and both missed by the quick check, as they
+should be), and by a DC test on LAB and LAB26. Still to do: protecting edits, and the LAB
+tests left below. **The warning
 after a change is done:** after a create or delete, the page names the DCs without the change,
 from the same comparison.
 
@@ -296,9 +300,9 @@ from the same comparison.
   TESTDC2 over SMB, owner, group and DACL included: a GPO on one DC only (missing), a newer
   and an older `GPT.INI`, an extra file and a changed size (different), a leftover folder (and
   the warning after deleting a GPO whose folder TESTDC2 still had), and a wrong
-  `gPCFileSysPath`. Each was undone, and LAB is in sync. **Left:** wrong permissions and a
-  file changed at the same size, which need the comparison on request; a DC that is down,
-  which needs Samba stopped on TESTDC2; and GPMC, which needs Windows.
+  `gPCFileSysPath`. Each was undone, and LAB is in sync. Wrong permissions and a file changed
+  at the same size were done the same way once the comparison on request was built. **Left:**
+  a DC that is down, which needs Samba stopped on TESTDC2; and GPMC, which needs Windows.
 
 ### Next: GPO links, and GPOs that do nothing
 

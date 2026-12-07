@@ -427,6 +427,31 @@ async fn a_gpo_and_its_folder() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn one_gpo_is_compared_in_full() {
+    in_test_ou(async |server, conn, base_dn, _ou| {
+        let name = unique("EasyDC test GPO ");
+        crate::sysvol::create_gpo(server, conn, base_dn, &name).await?;
+        let gpos = ldap::list_gpos(conn, base_dn).await?;
+        let guid = gpos.iter().find(|g| g.display_name == name).map(|g| g.guid_url.clone()).ok_or("the new GPO is not listed")?;
+        let report = crate::sysvol::full_report(server, conn, base_dn, &guid).await;
+        let refused = crate::sysvol::full_report(server, conn, base_dn, "../Policies").await;
+        crate::sysvol::delete_gpo(server, conn, base_dn, &guid).await?;
+        let report = report?;
+        for c in &report.cells {
+            eprintln!("{} {} {} files={} {:?} {:?} {:?}", c.dc, c.label, c.detail, c.files, c.contents, c.permissions, c.not_compared);
+        }
+        check!(refused.is_err(), "a path was taken for a GUID");
+        let first = report.cells.first().ok_or("no DC in the report")?;
+        check!(first.reference && first.dc == report.reference, "the first DC is not the reference: {}", report.reference);
+        check!(first.state == crate::drift::State::InSync, "the reference is {}", first.label);
+        check!(first.files == 1, "{} files read; a new GPO has only GPT.INI", first.files);
+        check!(first.not_compared.is_empty(), "not compared on the PDC: {:?}", first.not_compared);
+        Ok(())
+    })
+    .await;
+}
 
 #[tokio::test]
 #[ignore = "needs a test DC: set EASYDC_TEST_DC"]

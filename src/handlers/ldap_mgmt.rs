@@ -1301,6 +1301,23 @@ pub async fn gpo_sysvol(State(state): State<AppState>, Path(id): Path<i64>) -> R
     }
 }
 
+/// One GPO's folder compared in full on every DC: file contents by SHA-256
+/// and permissions. Slower than `gpo_sysvol`, so only on request.
+pub async fn gpo_sysvol_full(State(state): State<AppState>, Path((id, guid)): Path<(i64, String)>) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return axum::Json(serde_json::json!({ "error": "There is no such server." })).into_response();
+    };
+    let report = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        crate::sysvol::full_report(&server, &mut conn, &base_dn, &guid).await
+    }
+    .await;
+    match report {
+        Ok(r) => axum::Json(r).into_response(),
+        Err(e) => axum::Json(serde_json::json!({ "error": e })).into_response(),
+    }
+}
+
 /// The GPO page, with `flash_error` when an action on it just failed.
 async fn render_gpo(state: &AppState, server: &Server, flash_error: Option<String>) -> Response {
     let list = match ldap::open_after(server, flash_error.as_deref()).await {

@@ -76,6 +76,9 @@ pub enum State {
     InSync,
     /// The DC could not be read, so nothing is known: never "in sync".
     Unknown,
+    /// The same files, but other owners or access lists: found only by the
+    /// full comparison.
+    Permissions,
     Newer,
     Older,
     Different,
@@ -87,6 +90,7 @@ impl State {
         match self {
             State::InSync => "In sync",
             State::Unknown => "Unknown",
+            State::Permissions => "Other permissions",
             State::Newer => "Newer",
             State::Older => "Older",
             State::Different => "Different",
@@ -367,6 +371,307 @@ pub fn report(realm: &str, pdc: &str, gpos: &[DirectoryGpo], dcs: &[DcHolding]) 
     Report { pdc: pdc.to_string(), dcs, gpos: out, scripts, orphans }
 }
 
+// ── the full comparison, on request ─────────────────────────────────────────
+//
+// Pages compare versions and file lists, which is quick. This reads one GPO
+// on every DC in full: each file's SHA-256 (sync tools change timestamps, so
+// those say nothing) and each file's and folder's permissions.
+
+/// One entry in an access list, in a form two DCs can be compared by.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Grant {
+    pub sid: String,
+    pub deny: bool,
+    pub mask: u32,
+    /// Inheritance flags, without INHERITED.
+    pub flags: u8,
+    pub inherited: bool,
+}
+
+/// Who owns a file or folder and who may do what with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Access {
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    /// It takes nothing from the folder above.
+    pub protected: bool,
+    /// Sorted: Samba writes the same entries in the same order, and a sync
+    /// that keeps them does too, so the order alone is not reported.
+    pub grants: Vec<Grant>,
+}
+
+impl Access {
+    pub fn of(d: &crate::sd::Descriptor) -> Access {
+        let sid = |b: Option<&[u8]>| b.and_then(crate::ldap::sid_string);
+        let mut grants: Vec<Grant> = d
+            .entries()
+            .into_iter()
+            .map(|e| Grant {
+                sid: crate::ldap::sid_string(&e.sid).unwrap_or_else(|| "an unreadable SID".to_string()),
+                deny: e.deny,
+                mask: e.mask,
+                flags: e.flags,
+                inherited: e.inherited,
+            })
+            .collect();
+        grants.sort();
+        Access { owner: sid(d.owner()), group: sid(d.group()), protected: d.dacl_protected(), grants }
+    }
+
+    pub fn sids(&self) -> impl Iterator<Item = &String> {
+        self.owner.iter().chain(self.group.iter()).chain(self.grants.iter().map(|g| &g.sid))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Content {
+    Folder,
+    /// A link, listed but never followed.
+    Link,
+    /// SHA-256, in hex.
+    Sha256(String),
+    /// Larger than the limit: compared by size only.
+    TooLarge,
+}
+
+/// A file or folder of a GPO, read in full.
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// Inside the GPO's folder; empty for the folder itself.
+    pub path: String,
+    pub size: u64,
+    pub content: Content,
+    pub access: Result<Access, String>,
+}
+
+/// One DC's copy of a GPO, read in full.
+#[derive(Debug, Clone)]
+pub enum Full {
+    Unreadable(String),
+    Missing,
+    /// By lowercased path.
+    Read(BTreeMap<String, Item>),
+}
+
+#[derive(Debug, Clone)]
+pub struct FullDc {
+    pub name: String,
+    pub full: Full,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FullCell {
+    pub dc: String,
+    pub state: State,
+    pub label: &'static str,
+    /// Why it is missing or unknown.
+    pub detail: String,
+    pub reference: bool,
+    /// Files and folders here and not there, or with other contents.
+    pub contents: Vec<String>,
+    /// Owners and access lists that differ.
+    pub permissions: Vec<String>,
+    /// What could not be compared, such as a file over the size limit.
+    pub not_compared: Vec<String>,
+    /// Files read and hashed.
+    pub files: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FullReport {
+    pub guid: String,
+    pub name: String,
+    /// The DC the others are compared with; empty when no DC has the folder.
+    pub reference: String,
+    pub cells: Vec<FullCell>,
+    pub limit: String,
+}
+
+/// At most this many lines of each kind for one DC.
+const MAX_LINES: usize = 12;
+
+fn shown(path: &str) -> String {
+    if path.is_empty() { "The GPO's folder".to_string() } else { path.to_string() }
+}
+
+/// What an access mask allows on a file or folder, in the words Windows uses.
+pub fn describe_rights(mask: u32) -> String {
+    match mask {
+        0x001F_01FF | 0x1000_0000 => "full control".to_string(),
+        0x0013_01BF | 0xE001_0000 => "modify".to_string(),
+        0x0012_00A9 | 0xA000_0000 => "read and execute".to_string(),
+        0x0012_0089 | 0x8000_0000 => "read".to_string(),
+        0x0012_0116 | 0x4000_0000 => "write".to_string(),
+        m => format!("the rights 0x{m:08X}"),
+    }
+}
+
+fn describe_grant(g: &Grant, names: &HashMap<String, String>) -> String {
+    let who = names.get(&g.sid).cloned().unwrap_or_else(|| g.sid.clone());
+    let verb = if g.deny { "is denied" } else { "has" };
+    let mut s = format!("{who} {verb} {}", describe_rights(g.mask));
+    if g.flags & crate::sd::INHERIT_ONLY != 0 {
+        s.push_str(" on what is inside");
+    }
+    if g.inherited {
+        s.push_str(" (inherited)");
+    }
+    s
+}
+
+/// How the permissions of `path` here differ from the reference's.
+fn access_differences(path: &str, have: &Access, want: &Access, ref_dc: &str, names: &HashMap<String, String>, out: &mut Vec<String>) {
+    let name = |sid: &Option<String>| match sid {
+        Some(s) => names.get(s).cloned().unwrap_or_else(|| s.clone()),
+        None => "nobody".to_string(),
+    };
+    let what = shown(path);
+    if have.owner != want.owner {
+        out.push(format!("{what}: owned by {}, by {} on {ref_dc}", name(&have.owner), name(&want.owner)));
+    }
+    if have.group != want.group {
+        out.push(format!("{what}: its group is {}, {} on {ref_dc}", name(&have.group), name(&want.group)));
+    }
+    if have.protected != want.protected {
+        out.push(if have.protected {
+            format!("{what}: does not inherit permissions from the folder above; on {ref_dc} it does")
+        } else {
+            format!("{what}: inherits permissions from the folder above; on {ref_dc} it does not")
+        });
+    }
+    for g in &have.grants {
+        if !want.grants.contains(g) {
+            out.push(format!("{what}: {} here, not on {ref_dc}", describe_grant(g, names)));
+        }
+    }
+    for g in &want.grants {
+        if !have.grants.contains(g) {
+            out.push(format!("{what}: {} on {ref_dc}, not here", describe_grant(g, names)));
+        }
+    }
+}
+
+fn trim(mut lines: Vec<String>) -> Vec<String> {
+    let more = lines.len().saturating_sub(MAX_LINES);
+    if more > 0 {
+        lines.truncate(MAX_LINES);
+        lines.push(format!("and {more} more"));
+    }
+    lines
+}
+
+/// Compare one GPO, read in full on every DC, with the first DC that has
+/// it: the PDC emulator, when `dcs` lists it first and it has the folder.
+/// `names` names the SIDs in the access lists.
+pub fn full_report(guid: &str, name: &str, dcs: &[FullDc], names: &HashMap<String, String>, limit: u64) -> FullReport {
+    let reference = dcs.iter().find_map(|d| match &d.full {
+        Full::Read(items) => Some((d.name.as_str(), items)),
+        _ => None,
+    });
+    let not_compared_by = |items: &BTreeMap<String, Item>| -> Vec<String> {
+        let mut out = Vec::new();
+        for item in items.values() {
+            if item.content == Content::TooLarge {
+                out.push(format!("{}: larger than {}, compared by size only", item.path, size_text(limit)));
+            }
+            if let Err(e) = &item.access {
+                out.push(format!("{}: its permissions could not be read ({e})", shown(&item.path)));
+            }
+        }
+        out
+    };
+    let cells = dcs
+        .iter()
+        .map(|d| {
+            let files = match &d.full {
+                Full::Read(items) => items.values().filter(|i| matches!(i.content, Content::Sha256(_))).count(),
+                _ => 0,
+            };
+            let mut cell = FullCell {
+                dc: d.name.clone(),
+                state: State::InSync,
+                label: "",
+                detail: String::new(),
+                reference: false,
+                contents: Vec::new(),
+                permissions: Vec::new(),
+                not_compared: Vec::new(),
+                files,
+            };
+            match (&d.full, reference) {
+                (Full::Unreadable(why), _) => {
+                    cell.state = State::Unknown;
+                    cell.detail = why.clone();
+                }
+                (Full::Missing, _) => {
+                    cell.state = State::Missing;
+                    cell.detail = "The folder is not in this DC's SYSVOL.".to_string();
+                }
+                (Full::Read(items), Some((ref_dc, _))) if ref_dc == d.name => {
+                    cell.reference = true;
+                    cell.not_compared = not_compared_by(items);
+                }
+                (Full::Read(items), Some((ref_dc, want_items))) => {
+                    cell.not_compared = not_compared_by(items);
+                    for (key, want) in want_items {
+                        let Some(have) = items.get(key) else {
+                            cell.contents.push(format!("{} is missing", want.path));
+                            continue;
+                        };
+                        match (&have.content, &want.content) {
+                            (a, b) if a == b && (have.size == want.size || *a == Content::Folder) => {}
+                            (Content::Folder, _) | (_, Content::Folder) => {
+                                cell.contents.push(format!("{} is a file on one DC and a folder on the other", want.path));
+                            }
+                            _ if have.size != want.size => {
+                                cell.contents.push(format!("{} has {} bytes, {} on {ref_dc}", want.path, have.size, want.size));
+                            }
+                            (Content::TooLarge, Content::TooLarge) => {}
+                            _ => cell.contents.push(format!("{} has other contents than on {ref_dc}", want.path)),
+                        }
+                        if let (Ok(a), Ok(b)) = (&have.access, &want.access) {
+                            access_differences(&want.path, a, b, ref_dc, names, &mut cell.permissions);
+                        }
+                    }
+                    for (key, have) in items {
+                        if !want_items.contains_key(key) {
+                            cell.contents.push(format!("{} is not on {ref_dc}", have.path));
+                        }
+                    }
+                    cell.state = if !cell.contents.is_empty() {
+                        State::Different
+                    } else if !cell.permissions.is_empty() {
+                        State::Permissions
+                    } else {
+                        State::InSync
+                    };
+                }
+                (Full::Read(_), None) => {}
+            }
+            cell.label = cell.state.label();
+            cell.contents = trim(cell.contents);
+            cell.permissions = trim(cell.permissions);
+            cell.not_compared = trim(cell.not_compared);
+            cell
+        })
+        .collect();
+    FullReport {
+        guid: guid.to_string(),
+        name: name.to_string(),
+        reference: reference.map(|(dc, _)| dc.to_string()).unwrap_or_default(),
+        cells,
+        limit: size_text(limit),
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 && bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MB", bytes / (1024 * 1024))
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +879,125 @@ mod tests {
         let r = report("lab.test", "DC1", &gpos, &dcs);
         assert_eq!(r.gpos.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["B", "A"]);
         assert_eq!(r.gpos[0].label, "Missing");
+    }
+
+    // ── the full comparison ──
+
+    const ADMINS: &str = "S-1-5-21-1-2-3-512";
+    const AUTH: &str = "S-1-5-11";
+
+    fn grant(sid: &str, mask: u32) -> Grant {
+        Grant { sid: sid.into(), deny: false, mask, flags: 0x03, inherited: false }
+    }
+
+    fn access(grants: &[Grant]) -> Result<Access, String> {
+        let mut grants = grants.to_vec();
+        grants.sort();
+        Ok(Access { owner: Some(ADMINS.into()), group: Some(ADMINS.into()), protected: true, grants })
+    }
+
+    fn standard() -> Result<Access, String> {
+        access(&[grant(ADMINS, 0x001F_01FF), grant(AUTH, 0x0012_00A9)])
+    }
+
+    fn item(path: &str, content: Content, size: u64) -> (String, Item) {
+        (path.to_lowercase(), Item { path: path.into(), size, content, access: standard() })
+    }
+
+    fn gpo(files: &[(&str, &str, u64)]) -> BTreeMap<String, Item> {
+        let mut items: BTreeMap<String, Item> = [item("", Content::Folder, 0), item("Machine", Content::Folder, 0)].into();
+        for (path, hash, size) in files {
+            let (k, v) = item(path, Content::Sha256(hash.to_string()), *size);
+            items.insert(k, v);
+        }
+        items
+    }
+
+    fn names() -> HashMap<String, String> {
+        [(ADMINS.to_string(), "Domain Admins".to_string()), (AUTH.to_string(), "Authenticated Users".to_string())].into()
+    }
+
+    fn full(dcs: Vec<(&str, Full)>) -> FullReport {
+        let dcs: Vec<FullDc> = dcs.into_iter().map(|(n, f)| FullDc { name: n.into(), full: f }).collect();
+        full_report(G, "Default Domain Policy", &dcs, &names(), 16 * 1024 * 1024)
+    }
+
+    #[test]
+    fn the_same_files_and_permissions_are_in_sync() {
+        let files = [("GPT.INI", "aa", 22), ("Machine/Registry.pol", "bb", 100)];
+        let r = full(vec![("DC1", Full::Read(gpo(&files))), ("DC2", Full::Read(gpo(&files)))]);
+        assert_eq!(r.reference, "DC1");
+        assert!(r.cells[0].reference);
+        assert_eq!(r.cells[1].state, State::InSync);
+        assert_eq!(r.cells[1].files, 2);
+        assert!(r.cells[1].contents.is_empty() && r.cells[1].permissions.is_empty());
+    }
+
+    #[test]
+    fn a_file_changed_at_the_same_size_is_found() {
+        let r = full(vec![
+            ("DC1", Full::Read(gpo(&[("GPT.INI", "aa", 22), ("Machine/Registry.pol", "bb", 100)]))),
+            ("DC2", Full::Read(gpo(&[("GPT.INI", "aa", 22), ("Machine/Registry.pol", "cc", 100), ("Machine/extra.txt", "dd", 6)]))),
+        ]);
+        let c = &r.cells[1];
+        assert_eq!(c.state, State::Different);
+        assert_eq!(c.contents, ["Machine/Registry.pol has other contents than on DC1", "Machine/extra.txt is not on DC1"]);
+    }
+
+    #[test]
+    fn other_permissions_are_named_with_who_and_what() {
+        let mut changed = gpo(&[("GPT.INI", "aa", 22)]);
+        changed.get_mut("machine").unwrap().access = access(&[grant(ADMINS, 0x001F_01FF)]);
+        let mut owned = changed.get("gpt.ini").unwrap().access.clone().unwrap();
+        owned.owner = Some("S-1-5-21-1-2-3-1105".into());
+        owned.protected = false;
+        changed.get_mut("gpt.ini").unwrap().access = Ok(owned);
+        let r = full(vec![("DC1", Full::Read(gpo(&[("GPT.INI", "aa", 22)]))), ("DC2", Full::Read(changed))]);
+        let c = &r.cells[1];
+        assert_eq!(c.state, State::Permissions);
+        assert_eq!(c.label, "Other permissions");
+        assert!(c.contents.is_empty());
+        assert_eq!(
+            c.permissions,
+            [
+                "GPT.INI: owned by S-1-5-21-1-2-3-1105, by Domain Admins on DC1",
+                "GPT.INI: inherits permissions from the folder above; on DC1 it does not",
+                "Machine: Authenticated Users has read and execute on DC1, not here",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_unreadable_and_too_large_are_never_in_sync() {
+        let mut big = gpo(&[]);
+        let (k, v) = item("Machine/big.msi", Content::TooLarge, 20 * 1024 * 1024);
+        big.insert(k, v);
+        let r = full(vec![
+            ("DC1", Full::Read(big.clone())),
+            ("DC2", Full::Missing),
+            ("DC3", Full::Unreadable("port 445 unreachable".into())),
+            ("DC4", Full::Read(big)),
+        ]);
+        assert_eq!(r.cells[1].state, State::Missing);
+        assert_eq!((r.cells[2].state, r.cells[2].detail.as_str()), (State::Unknown, "port 445 unreachable"));
+        assert_eq!(r.cells[3].state, State::InSync);
+        assert_eq!(r.cells[3].not_compared, ["Machine/big.msi: larger than 16 MB, compared by size only"]);
+        assert_eq!(r.limit, "16 MB");
+    }
+
+    #[test]
+    fn without_the_pdc_the_next_dc_is_the_reference() {
+        let r = full(vec![("DC1", Full::Missing), ("DC2", Full::Read(gpo(&[]))), ("DC3", Full::Read(gpo(&[("GPT.INI", "aa", 22)])))]);
+        assert_eq!(r.reference, "DC2");
+        assert_eq!(r.cells[2].contents, ["GPT.INI is not on DC2"]);
+    }
+
+    #[test]
+    fn rights_are_named_as_windows_names_them() {
+        assert_eq!(describe_rights(0x001F_01FF), "full control");
+        assert_eq!(describe_rights(0xA000_0000), "read and execute");
+        assert_eq!(describe_rights(0x0000_0001), "the rights 0x00000001");
+        let g = Grant { sid: AUTH.into(), deny: true, mask: 0x1000_0000, flags: crate::sd::INHERIT_ONLY | 0x03, inherited: true };
+        assert_eq!(describe_grant(&g, &names()), "Authenticated Users is denied full control on what is inside (inherited)");
     }
 }

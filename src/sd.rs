@@ -30,6 +30,7 @@ const ACE_INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
 const CONTROL_ACCESS: u32 = 0x100;
 const SE_DACL_PRESENT: u16 = 0x0004;
 const SE_SELF_RELATIVE: u16 = 0x8000;
+const SE_DACL_PROTECTED: u16 = 0x1000;
 /// ACL_REVISION_DS: needed for object entries.
 const ACL_REVISION_DS: u8 = 4;
 
@@ -386,6 +387,19 @@ impl Descriptor {
             acl_revision: ACL_REVISION,
             dacl,
         }
+    }
+
+    pub fn owner(&self) -> Option<&[u8]> {
+        self.owner.as_deref()
+    }
+
+    pub fn group(&self) -> Option<&[u8]> {
+        self.group.as_deref()
+    }
+
+    /// The DACL takes nothing from the folder above (SE_DACL_PROTECTED).
+    pub fn dacl_protected(&self) -> bool {
+        self.control & SE_DACL_PROTECTED != 0
     }
 
     /// The same owner, group and entries, in any order.

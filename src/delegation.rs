@@ -255,8 +255,8 @@ async fn names(conn: &mut ldap3::Ldap, p: &Partitions, guids: &HashSet<[u8; 16]>
 
 /// Who a SID is.
 #[derive(Clone, Debug)]
-struct Who {
-    name: String,
+pub(crate) struct Who {
+    pub(crate) name: String,
     kind: &'static str,
     /// Not made by an admin: a well-known or built-in account, or one of the
     /// domain's own (RID below 1000, such as Domain Admins).
@@ -303,7 +303,7 @@ fn builtin_sid(sid: &str) -> bool {
     sid.rsplit('-').next().and_then(|rid| rid.parse::<u32>().ok()).is_none_or(|rid| rid < 1000)
 }
 
-async fn trustees(conn: &mut ldap3::Ldap, base_dn: &str, sids: &HashSet<String>) -> HashMap<String, Who> {
+pub(crate) async fn trustees(conn: &mut ldap3::Ldap, base_dn: &str, sids: &HashSet<String>) -> HashMap<String, Who> {
     let mut out = HashMap::new();
     let list: Vec<&String> = sids.iter().collect();
     for chunk in list.chunks(40) {

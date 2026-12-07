@@ -340,6 +340,132 @@ pub async fn drift_report(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str
     Ok(drift::report(&realm, &pdc, &gpos, &dcs))
 }
 
+// ── one GPO in full, on request ─────────────────────────────────────────────
+
+/// How long one DC may take to be read in full.
+const FULL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Files larger than this are compared by size only. GPO files are small:
+/// `Registry.pol` and the `.inf` files are kilobytes.
+pub const HASH_LIMIT: u64 = 16 * 1024 * 1024;
+
+impl Share {
+    /// Every file's SHA-256 and every file's and folder's permissions in
+    /// `root`, the folder itself included. Links are listed, never followed.
+    async fn full(&mut self, root: &str) -> LdapResult<drift::Full> {
+        if !self.is_folder(root).await {
+            return Ok(drift::Full::Missing);
+        }
+        let mut items = std::collections::BTreeMap::new();
+        let access = self.read_descriptor(root).await.map(|d| drift::Access::of(&d));
+        items.insert(String::new(), drift::Item { path: String::new(), size: 0, content: drift::Content::Folder, access });
+        let mut pending = vec![String::new()];
+        while let Some(rel) = pending.pop() {
+            let dir = if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") };
+            let entries = self.client.list_directory(&mut self.tree, &dir).await.map_err(|e| format!("{dir}: {e}"))?;
+            for e in entries {
+                if e.name == "." || e.name == ".." {
+                    continue;
+                }
+                if e.name.contains(['\\', '/']) {
+                    return Err(format!("{dir} holds a name EasyDC will not read: {}", e.name));
+                }
+                let path = if rel.is_empty() { e.name.clone() } else { format!("{rel}/{}", e.name) };
+                let full_path = format!("{root}/{path}");
+                let (content, size) = if e.is_link() {
+                    (drift::Content::Link, e.size)
+                } else if e.is_directory {
+                    pending.push(path.clone());
+                    (drift::Content::Folder, 0)
+                } else if e.size > HASH_LIMIT {
+                    (drift::Content::TooLarge, e.size)
+                } else {
+                    let bytes = self.client.read_file(&mut self.tree, &full_path).await.map_err(|err| format!("{full_path}: {err}"))?;
+                    let hex: String = openssl::sha::sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+                    (drift::Content::Sha256(hex), bytes.len() as u64)
+                };
+                let access = if content == drift::Content::Link {
+                    Err("a link, not followed".to_string())
+                } else {
+                    self.read_descriptor(&full_path).await.map(|d| drift::Access::of(&d))
+                };
+                items.insert(path.to_lowercase(), drift::Item { path, size, content, access });
+                if items.len() > MAX_ENTRIES {
+                    return Err(format!("{root} holds more than {MAX_ENTRIES} files and folders, so EasyDC did not compare it."));
+                }
+            }
+        }
+        Ok(drift::Full::Read(items))
+    }
+}
+
+async fn read_one_dc_full(server: Server, host: String, domain: String, user: String, folder: String) -> drift::Full {
+    let read = async {
+        if host.is_empty() {
+            return Err("It has no DNS name in the directory, so EasyDC cannot reach it.".to_string());
+        }
+        let mut share = Share::connect(&server, &host, &domain, &user).await?;
+        let full = share.full(&folder).await;
+        share.close().await;
+        full
+    };
+    match tokio::time::timeout(FULL_WAIT, read).await {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => drift::Full::Unreadable(e),
+        Err(_) => drift::Full::Unreadable(format!("It did not finish answering within {} seconds.", FULL_WAIT.as_secs())),
+    }
+}
+
+/// Read one GPO's folder in full on every DC, all at once, and compare the
+/// contents and permissions with the PDC emulator's copy. Only reads.
+pub async fn full_report(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> LdapResult<drift::FullReport> {
+    if !is_guid(guid) {
+        return Err("That is not a GPO's GUID.".to_string());
+    }
+    let gpo = ldap::list_gpos(conn, base_dn)
+        .await?
+        .into_iter()
+        .find(|g| g.guid_url.eq_ignore_ascii_case(guid))
+        .ok_or("There is no GPO with that GUID in the directory.")?;
+    let guid = guid.to_uppercase();
+    let (o, infos, _) = fsmo::overview(conn, base_dn).await?;
+    let pdc = o.roles.iter().find(|h| h.role == Role::Pdc && !h.missing && !h.gone).map(|h| h.dc.clone()).unwrap_or_default();
+    let (domain, user) = who_am_i(conn).await?;
+    let realm = ldap::base_dn_to_domain(base_dn).to_lowercase();
+    let folder = gpo_folder(&realm, &guid);
+    let mut reads = tokio::task::JoinSet::new();
+    for (i, dc) in infos.iter().enumerate() {
+        let job = read_one_dc_full(server.clone(), dc.dns_host_name.clone(), domain.clone(), user.clone(), folder.clone());
+        reads.spawn(async move { (i, job.await) });
+    }
+    let mut read: Vec<Option<drift::Full>> = vec![None; infos.len()];
+    while let Some(done) = reads.join_next().await {
+        if let Ok((i, f)) = done {
+            read[i] = Some(f);
+        }
+    }
+    let mut dcs: Vec<drift::FullDc> = infos
+        .iter()
+        .zip(read)
+        .map(|(d, f)| drift::FullDc {
+            name: d.name.clone(),
+            full: f.unwrap_or_else(|| drift::Full::Unreadable("Reading it stopped unexpectedly.".to_string())),
+        })
+        .collect();
+    dcs.sort_by_key(|d| (!d.name.eq_ignore_ascii_case(&pdc), d.name.to_lowercase()));
+    let sids: std::collections::HashSet<String> = dcs
+        .iter()
+        .filter_map(|d| match &d.full {
+            drift::Full::Read(items) => Some(items),
+            _ => None,
+        })
+        .flat_map(|items| items.values())
+        .filter_map(|i| i.access.as_ref().ok())
+        .flat_map(|a| a.sids().cloned())
+        .collect();
+    let names = crate::delegation::trustees(conn, base_dn, &sids).await.into_iter().map(|(sid, who)| (sid, who.name)).collect();
+    Ok(drift::full_report(&guid, &gpo.display_name, &dcs, &names, HASH_LIMIT))
+}
+
 /// The PDC emulator, over LDAP and SMB.
 struct OnPdc {
     ldap: ldap3::Ldap,

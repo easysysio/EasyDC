@@ -217,6 +217,7 @@
         newer: 'bg-warning-subtle text-warning-emphasis',
         older: 'bg-warning-subtle text-warning-emphasis',
         different: 'bg-warning-subtle text-warning-emphasis',
+        permissions: 'bg-warning-subtle text-warning-emphasis',
         missing: 'bg-danger-subtle text-danger-emphasis',
     };
     function badge(state, text) {
@@ -260,7 +261,60 @@
             if (c.detail) li.append(element('div', 'text-muted', c.detail));
             list.append(li);
         });
-        box.append(list);
+        box.append(list, fullCompare(gpo.guid));
+    }
+
+    // The full comparison: every file's contents and permissions, on request.
+    function fullCompare(guid) {
+        const wrap = element('div', 'mt-2');
+        const button = element('button', 'btn btn-outline-secondary btn-sm', 'Compare contents and permissions');
+        button.type = 'button';
+        const hint = element('div', 'text-muted mt-1', 'Reads every file of this GPO on every DC, with its permissions. It takes longer than the check above.');
+        const out = element('div', 'mt-2');
+        button.addEventListener('click', function () {
+            button.disabled = true;
+            out.replaceChildren(element('span', 'text-muted', 'Reading every file on every DC…'));
+            fetch('/servers/{{ server.id }}/gpo/' + encodeURIComponent(guid) + '/sysvol', { headers: { Accept: 'application/json' } })
+                .then(r => r.json())
+                .catch(() => ({ error: 'EasyDC did not answer.' }))
+                .then(function (report) {
+                    button.disabled = false;
+                    button.textContent = 'Compare again';
+                    showFull(out, report);
+                });
+        });
+        wrap.append(button, hint, out);
+        return wrap;
+    }
+
+    function showFull(out, report) {
+        out.replaceChildren();
+        if (report.error) {
+            out.append(element('div', 'text-danger', report.error));
+            return;
+        }
+        out.append(element('div', 'fw-medium mb-1', 'Contents and permissions'));
+        const list = element('ul', 'list-unstyled mb-0');
+        report.cells.forEach(function (c) {
+            const li = element('li', 'mb-2');
+            const head = element('div', 'd-flex align-items-center gap-2');
+            head.append(element('span', 'fw-medium', c.dc), badge(c.state, c.label));
+            if (c.reference) head.append(element('span', 'text-muted', 'the others are compared with this copy'));
+            li.append(head);
+            if (c.detail) li.append(element('div', 'text-muted', c.detail));
+            const files = c.files === 1 ? '1 file' : c.files + ' files';
+            if (c.reference) li.append(element('div', 'text-muted', files + ' read.'));
+            else if (c.state === 'in_sync') li.append(element('div', 'text-muted', files + ', with the same contents and permissions.'));
+            [['Contents', c.contents], ['Permissions', c.permissions], ['Not compared', c.not_compared]].forEach(function (part) {
+                if (!part[1].length) return;
+                li.append(element('div', 'text-muted mt-1', part[0] + ':'));
+                const ul = element('ul', 'mb-0 ps-3');
+                part[1].forEach(line => ul.append(element('li', 'text-break', line)));
+                li.append(ul);
+            });
+            list.append(li);
+        });
+        out.append(list);
     }
 
     function summarize(report) {
