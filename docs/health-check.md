@@ -31,7 +31,7 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Security** | Privileged groups | A disabled account is still in Domain Admins, Enterprise Admins, Schema Admins or Administrators — directly or through nested groups |
 | **Security** | Kerberos pre-authentication | An enabled account does not need Kerberos pre-authentication, so anyone can get data to guess its password from offline (warn); one of them is an admin (fail) |
 | **Security** | User accounts with SPNs | An enabled user account has a service principal name, so any domain user can get a ticket to guess its password from offline (warn); one of them is an admin (fail). Computer accounts are not reported: their passwords are long and random |
-| **Security** | krbtgt password age | The domain's krbtgt password has not changed for over a year. A ticket forged with a stolen copy of it works until it changes |
+| **Security** | krbtgt password age | The domain's krbtgt password has not changed for over a year. A ticket forged with a stolen copy of it works until it changes. [How to change it](#changing-the-krbtgt-password) |
 | **Security** | Guest account | The Guest account is enabled |
 | **Security** | Pre-Windows 2000 Compatible Access | Everyone or Anonymous Logon is in the group, so users and groups can be read without signing in. Authenticated Users, the default, is fine. Members are matched by SID, so this finds Anonymous Logon even when `samba-tool group listmembers` does not show it |
 | **Hygiene** | Stale computers | Enabled computer accounts with no logon for **90 days** |
@@ -124,5 +124,54 @@ A few rules keep the fixes safe:
   reported, but no fix is offered.
 
 Some findings have no button at all, because a wrong fix is hard to undo: FSMO roles,
-replication, missing DNS records, delegation and anonymous access. The hint under each
-says what to do.
+replication, missing DNS records, delegation, anonymous access and the krbtgt password. The
+hint under each says what to do.
+
+### Changing the krbtgt password
+
+The krbtgt account signs every Kerberos ticket in the domain. Anyone who has ever copied its
+key, from a backup or a DC, can forge a ticket for any account until the password changes.
+Some guides suggest changing it every month or two; EasyDC warns after a year.
+
+On Windows the password is changed twice, because Windows keeps the previous key. **Samba
+keeps no previous krbtgt key, so change it once.** A second change only stops the tickets
+again.
+
+Samba has no `samba-tool` command for this. Its source has a short script,
+`source4/scripting/devel/chgkrbtgtpass`, which sets a random password and lets Samba make the
+new keys. As root on the DC with the PDC emulator role (the **FSMO roles** check names it):
+
+1. Check that every DC replicates from it, with no failures:
+
+   ```bash
+   samba-tool drs showrepl
+   ```
+
+   On Samba, `NTTIME(0)` under OUTBOUND NEIGHBORS and "No NC replicated for Connection" are
+   normal. What matters is that every DC's INBOUND NEIGHBORS show successful attempts.
+
+2. Get the script and run it:
+
+   ```bash
+   curl -o /root/chgkrbtgtpass https://raw.githubusercontent.com/samba-team/samba/master/source4/scripting/devel/chgkrbtgtpass
+   python3 /root/chgkrbtgtpass
+   ```
+
+3. Send the change to each other DC now, rather than waiting. For example, from DC1 to DC2
+   in `example.com`:
+
+   ```bash
+   samba-tool drs replicate DC2 DC1 DC=example,DC=com
+   ```
+
+4. On every DC, check that *Password last set* is now:
+
+   ```bash
+   pdbedit -Lv krbtgt
+   ```
+
+The next Health run passes. Tickets issued before the change stop working at once, so do it
+at a quiet time. Windows machines and winbind get new tickets on their own. A Linux session
+that is already open, such as one signed in through SSSD, may get Kerberos errors until the
+user signs in again or runs `kinit`. Appliances can take longer, so test one first if you
+have them.

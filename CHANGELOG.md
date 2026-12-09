@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- The *krbtgt password age* check said to change the password twice, which is the Windows way. Samba keeps no previous krbtgt key, so once is enough, and a second change only stops tickets again. The check now gives Samba's steps: on the PDC emulator, check replication, run Samba's `chgkrbtgtpass` script, and replicate to the other DCs. The Health check guide explains them, and what stops working for a moment.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

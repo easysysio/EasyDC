@@ -1577,7 +1577,7 @@ fn judge_krbtgt(c: CheckResult, set_unix: i64, now: i64) -> CheckResult {
     let c = c.line(format!("Last changed on {y:04}-{m:02}-{d:02}"));
     if age > KRBTGT_DAYS {
         c.set(WARN, format!("The krbtgt password has not changed for over {KRBTGT_DAYS} days"))
-            .fix("Change the krbtgt password twice, letting it replicate to every DC in between, so tickets already issued keep working. Until it changes, a ticket forged with a stolen copy of it keeps working. Test the change on a lab domain first.")
+            .fix("Until it changes, a ticket forged with a stolen copy of it keeps working. On the PDC emulator, check replication with `samba-tool drs showrepl`, run Samba's `chgkrbtgtpass` script (source4/scripting/devel/ in Samba's source), then `samba-tool drs replicate <other DC> <PDC> <domain DN>` for each other DC. Change it once: Samba keeps no previous krbtgt key, so changing it twice, as on Windows, only doubles the disruption. Tickets already issued stop working, so do it at a quiet time. Windows and winbind get new ones on their own; an open Linux session may need to sign in again or run kinit. The Health check guide has the steps.")
     } else {
         c.set(PASS, format!("Changed within the last {KRBTGT_DAYS} days"))
     }
@@ -2269,6 +2269,8 @@ mod password_tests {
         let older = judge_krbtgt(check("krbtgt_password"), set, set + 401 * 86_400);
         assert_eq!(old.status, WARN);
         assert_eq!((old.summary.as_str(), &old.detail), (older.summary.as_str(), &older.detail), "a day later, the same finding");
+        let fix = old.remediation.unwrap();
+        assert!(fix.contains("chgkrbtgtpass") && fix.contains("Change it once"), "Samba's procedure, not Windows's: {fix}");
     }
 
     #[test]
