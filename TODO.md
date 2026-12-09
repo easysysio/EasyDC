@@ -11,7 +11,7 @@ SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and 
 
 ## 0.7.7: certificates, and what 0.7.6 left
 
-Ready to release.
+Released on 2026-12-05.
 
 The LDAPS health check reads the certificate of one DC, the one in the server's LDAP URL, and
 only when EasyDC can already connect. An expired certificate should be named as the reason
@@ -244,12 +244,14 @@ Still to test, but not holding up the release:
   the 0.7.4 tests, perhaps with the permissions new files in a GPO inherit, if reproduced.
   The CI DC from 0.7.6 can reproduce them.
 
-## 0.8.0: SYSVOL drift detection, then GPO settings
+## 0.8.0: SYSVOL drift detection
 
-So that a domain needs no Windows machine with GPMC, and an edit cannot quietly reach only
-some DCs.
+Ready to release. GPO links and editing GPO settings moved to the next section, with
+**Protect edits**, which needs editing first.
 
-### First: SYSVOL drift detection
+So that an edit cannot quietly reach only some DCs.
+
+### SYSVOL drift detection
 
 Samba does not replicate SYSVOL, so a change made on one DC stays there until the admin's own
 sync copies it. EasyDC should show when the DCs disagree. This part is read-only.
@@ -263,8 +265,8 @@ finds folders with no GPO, a wrong stored path, a version in the directory that 
 are done:** a button in a GPO's details reads every file's SHA-256 and every owner and access
 list on every DC, tested on LAB with a file changed at the same size and Authenticated Users
 taken off `Machine` on TESTDC2 (both found, and both missed by the quick check, as they
-should be), and by a DC test on LAB and LAB26. Still to do: protecting edits, and the LAB
-tests left below. **The warning
+should be), and by a DC test on LAB and LAB26. Still to do: the two LAB
+tests left below, which do not hold up the release. **The warning
 after a change is done:** after a create or delete, the page names the DCs without the change,
 from the same comparison.
 
@@ -286,8 +288,6 @@ from the same comparison.
   each GPO, and a new SYSVOL check on the Health page.
 - **Warn after every change.** After a GPO is created, edited or deleted, name the DCs that
   do not have it yet.
-- **Protect edits.** Refuse to edit a GPO when another DC holds a newer copy, because the edit
-  would split it in two. A DC that is behind or down only gets a warning.
 - **Mark sudo rules as urgent.** A rule removed on one DC can still grant access through
   another, so drift in a GPO with sudo rules is shown first.
 - **Keep it light.** Pages compare versions and file lists. The full comparison of contents
@@ -304,7 +304,11 @@ from the same comparison.
   at the same size were done the same way once the comparison on request was built. **Left:**
   a DC that is down, which needs Samba stopped on TESTDC2; and GPMC, which needs Windows.
 
-### Next: GPO links, and GPOs that do nothing
+## 0.8.x: GPO links, then GPO settings
+
+So that a domain needs no Windows machine with GPMC.
+
+### First: GPO links, and GPOs that do nothing
 
 - **Change a link:** enable or disable it, enforce it, and set the order of an OU's links.
   Today EasyDC only shows whether a link is enabled or enforced.
@@ -314,6 +318,8 @@ from the same comparison.
 
 ### Then: edit GPO settings
 
+- **Protect edits.** Refuse to edit a GPO when another DC holds a newer copy, because the edit
+  would split it in two. A DC that is behind or down only gets a warning.
 - **Back up the GPO before each edit**, in a format `samba-tool gpo restore` accepts, and stop
   if the backup fails. GPO files can hold passwords (`cpassword`), so encrypt backups, let only
   admins see or download them, and limit how many are kept.

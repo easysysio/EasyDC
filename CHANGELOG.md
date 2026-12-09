@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 - The Group Policy page compares SYSVOL on every DC with the PDC emulator's. Samba does not replicate SYSVOL, so a GPO changed on one DC is not on the others until your own sync copies it, and clients that ask those DCs get other settings, or none. A new SYSVOL column says whether each GPO is in sync, missing, older, newer or different, or unknown when a DC cannot be read. Opening a GPO shows each DC's copy and what differs. The page also names folders with no GPO, a DC whose SYSVOL was never copied, a `scripts` folder that differs, a version in the directory that differs from `GPT.INI`, and a stored folder path that does not match the GPO. GPOs with sudo rules are marked, and listed first when they differ. A new health check, *SYSVOL on every DC*, reports the same. This only reads: your sync fixes what it finds.
 - After you create or delete a GPO, the Group Policy page names the DCs that do not have the change yet.
