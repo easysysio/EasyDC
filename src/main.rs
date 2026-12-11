@@ -26,6 +26,7 @@ mod sd;
 mod sshkey;
 mod sites;
 mod spn;
+mod sudo;
 mod sysvol;
 mod drift;
 mod tls;
@@ -249,6 +250,12 @@ async fn main() {
         .route("/servers/:id/ous/delete", post(handlers::ldap_mgmt::ou_delete))
         .route("/servers/:id/ous/move", post(handlers::ldap_mgmt::ou_move_object))
         .route("/servers/:id/spns", get(handlers::spns::page))
+        .route("/servers/:id/sudo", get(handlers::sudo::page))
+        .route("/servers/:id/sudo/save", post(handlers::sudo::save))
+        .route("/servers/:id/sudo/turn-off", post(handlers::sudo::turn_off))
+        .route("/servers/:id/sudo/delete", post(handlers::sudo::delete))
+        .route("/servers/:id/sudo/grant-read", post(handlers::sudo::grant_read))
+        .route("/servers/:id/sudo/schema/:file", get(handlers::sudo::schema_ldif))
         .route("/servers/:id/spns/add", post(handlers::spns::add))
         .route("/servers/:id/spns/remove", post(handlers::spns::remove))
         .route("/servers/:id/delegation", get(handlers::delegation::page))

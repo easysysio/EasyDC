@@ -1,0 +1,340 @@
+{% extends "base.html" %}
+{% block title %}Sudo rules - {{ server.name }} - EasyDC{% endblock %}
+{% block container_class %}container-fluid px-lg-4{% endblock %}
+{% block content %}
+
+<div class="page-head">
+    <div class="min-w-0">
+        <h1 class="page-title">Sudo rules</h1>
+        <div class="page-sub">Who may run which commands as root on the Linux servers that read sudo rules from the directory, through SSSD.
+            "Signing in to Linux" in EasyDC's guide says how to set up a server.</div>
+    </div>
+    {% if ready %}
+    <button type="button" class="btn btn-primary js-new-rule" data-needs="admin" data-bs-toggle="modal" data-bs-target="#ruleModal"><i class="bi bi-plus-circle me-1"></i> Add rule</button>
+    {% endif %}
+</div>
+
+{% if error %}
+<div class="alert alert-danger"><i class="bi bi-exclamation-triangle me-1"></i> {{ error }}</div>
+{% endif %}
+{% if done %}
+<div class="alert alert-success"><i class="bi bi-check-circle me-1"></i> {{ done }}</div>
+{% endif %}
+
+{% if schema and not ready %}
+<div class="card shadow-sm">
+    <div class="card-body">
+        <h2 class="h5"><i class="bi bi-puzzle me-1"></i> First, add sudo's schema</h2>
+        <p>The domain's schema has no sudo rules yet{% if schema.attributes > 0 or schema.class %}: it has {{ schema.attributes }} of sudo's 10 attributes{% if schema.class %} and the class{% else %} and not the class{% endif %}, so an earlier change stopped half way{% endif %}.
+            It is sudo's own standard schema, the one SSSD reads. Adding it is done once, on the DC that holds the <a href="/servers/{{ server.id }}/dcs">schema master</a> role.</p>
+        <p class="text-danger fw-medium"><i class="bi bi-exclamation-octagon me-1"></i> A schema change cannot be undone. Back up that DC first, for example with <code>samba-tool domain backup offline --targetdir=/root/backup-before-sudo</code>, or a snapshot.</p>
+        <ol class="mb-3">
+            <li class="mb-2">Download both files and copy them to that DC:
+                <div class="d-flex flex-wrap gap-2 mt-1">
+                    <a class="btn btn-outline-primary btn-sm" href="/servers/{{ server.id }}/sudo/schema/attributes.ldif"><i class="bi bi-download me-1"></i> 1. The attributes{% if schema.attributes == 10 %} (already in){% endif %}</a>
+                    <a class="btn btn-outline-primary btn-sm" href="/servers/{{ server.id }}/sudo/schema/class.ldif"><i class="bi bi-download me-1"></i> 2. The class{% if schema.class %} (already in){% endif %}</a>
+                </div>
+            </li>
+            <li class="mb-2">As root on that DC, stop Samba, apply the files in that order, each in a run of its own, and start Samba again:
+<pre class="bg-light border rounded p-2 mt-1 mb-0 small"><code>systemctl stop samba-ad-dc
+ldbmodify -H /var/lib/samba/private/sam.ldb easydc-sudo-1-attributes.ldif --option="dsdb:schema update allowed"=true
+ldbmodify -H /var/lib/samba/private/sam.ldb easydc-sudo-2-class.ldif --option="dsdb:schema update allowed"=true
+systemctl start samba-ad-dc</code></pre>
+                <div class="form-text">The first should say <code>Modified 10 records successfully</code>, the second <code>Modified 1 records successfully</code>. On RHEL the service is <code>samba</code>. Skip a file marked "already in".</div>
+            </li>
+            <li>Reload this page. The other DCs get the schema by replication.</li>
+        </ol>
+    </div>
+</div>
+{% endif %}
+
+{% if ready %}
+{% if not place.exists %}
+<div class="alert alert-info"><i class="bi bi-info-circle me-1"></i>
+    EasyDC keeps rules in <code>{{ ou_dn }}</code>. It makes that OU when you add the first rule, and lets the domain's computers read what is in it, which SSSD needs.</div>
+{% elif not place.readable %}
+<div class="alert alert-warning d-flex flex-wrap align-items-center gap-2" data-needs="admin">
+    <div class="flex-grow-1"><i class="bi bi-eye-slash me-1"></i>
+        The domain's computers may not read the rules in <code>{{ ou_dn }}</code>, so no server uses them. sudo's schema gives its rules no read access of their own.
+        This lets Authenticated Users read the OU and what is in it, as they may read users and groups.</div>
+    <form method="post" action="/servers/{{ server.id }}/sudo/grant-read">
+        <button type="submit" class="btn btn-warning btn-sm">Let computers read them</button>
+    </form>
+</div>
+{% endif %}
+{% if unreadable and unreadable > 0 %}
+<div class="alert alert-warning"><i class="bi bi-eye-slash me-1"></i>
+    {{ unreadable }} rule{% if unreadable != 1 %}s are{% else %} is{% endif %} marked <strong>Not readable</strong>: the domain's computers may not read {% if unreadable != 1 %}them{% else %}it{% endif %}, so no server uses {% if unreadable != 1 %}them{% else %}it{% endif %}.
+    Rules in <code>{{ ou_dn }}</code> get read access from the OU; move a rule there, or give computers read access where it is.</div>
+{% endif %}
+
+{% if rules %}
+<div class="card shadow-sm">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center gap-2">
+        <span class="small text-muted">{{ rules | length }} rule{% if rules | length != 1 %}s{% endif %}</span>
+        <input type="search" id="sudoSearch" class="form-control form-control-sm mw-18r" placeholder="Filter rules" aria-label="Filter rules">
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr><th>Rule</th><th>Who</th><th>Hosts</th><th>Commands</th><th>As</th><th class="text-end">Actions</th></tr>
+            </thead>
+            <tbody data-paged="sudo" data-search-input="sudoSearch">
+                {%- for r in rules %}
+                <tr>
+                    <td>
+                        <div class="fw-medium text-break">{{ r.name }}</div>
+                        {%- if r.description %}<div class="text-muted text-break">{{ r.description }}</div>{% endif %}
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            {%- if r.state == "turned_off" %}<span class="badge bg-secondary">Turned off</span>{% endif %}
+                            {%- if r.state == "ended" %}<span class="badge bg-secondary" title="Ended on {{ r.not_after }}">Ended</span>{% endif %}
+                            {%- if r.state == "not_yet" %}<span class="badge bg-info text-dark" title="From {{ r.not_before }}">Not yet</span>{% endif %}
+                            {%- if r.no_password %}<span class="badge bg-warning text-dark">No password</span>{% endif %}
+                            {%- if r.readable == false %}<span class="badge bg-danger">Not readable</span>{% endif %}
+                            {%- if r.order is number %}<span class="badge bg-light text-dark border" title="sudoOrder: when rules disagree, the highest wins">Order {{ r.order }}</span>{% endif %}
+                        </div>
+                        {%- if r.not_before or r.not_after %}<div class="text-muted mt-1">{% if r.not_before %}From {{ r.not_before }}{% endif %}{% if r.not_before and r.not_after %}, {% endif %}{% if r.not_after %}until {{ r.not_after }}{% endif %}</div>{% endif %}
+                        {%- if r.elsewhere %}<div class="text-muted mt-1" title="Not in OU={{ ou }}">In <code class="text-break">{{ r.elsewhere }}</code></div>{% endif %}
+                    </td>
+                    <td class="text-break">{% if r.users %}{{ r.users | join(sep=", ") }}{% else %}<span class="text-muted">No one</span>{% endif %}</td>
+                    <td class="text-break">{{ r.hosts | join(sep=", ") }}</td>
+                    <td class="font-monospace text-break">{% for c in r.commands %}<div{% if c is starting_with("!") %} class="text-danger" title="Left out: easy to get around"{% endif %}>{{ c }}</div>{% endfor %}</td>
+                    <td class="text-break">{% if r.run_as_users %}{{ r.run_as_users | join(sep=", ") }}{% else %}root{% endif %}{% if r.run_as_groups %}<div class="text-muted">group {{ r.run_as_groups | join(sep=", ") }}</div>{% endif %}
+                        {%- if r.options %}<div class="text-muted font-monospace text-break">{{ r.options | join(sep=" ") }}</div>{% endif %}</td>
+                    <td class="text-end text-nowrap" data-needs="admin">
+                        <button type="button" class="btn btn-outline-secondary btn-sm js-edit-rule" data-bs-toggle="modal" data-bs-target="#ruleModal"
+                            data-rule="{{ r | json_encode }}" title="Edit" aria-label="Edit {{ r.name }}"><i class="bi bi-pencil"></i></button>
+                        {%- if r.state != "turned_off" %}
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#turnOffModal"
+                            data-dn="{{ r.dn }}" data-name="{{ r.name }}" title="Turn off" aria-label="Turn off {{ r.name }}"><i class="bi bi-pause-circle"></i></button>
+                        {%- endif %}
+                        <button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#deleteModal"
+                            data-dn="{{ r.dn }}" data-name="{{ r.name }}"
+                            data-advice="{% if r.dn in safe_to_delete %}It was turned off more than {{ full_refresh_hours }} hours ago, so every server has seen that. Deleting it now is safe.{% elif r.state == 'turned_off' %}It was turned off less than {{ full_refresh_hours }} hours ago. Deleting it now is safe too: it names no one.{% else %}It still names people. Servers that have it keep using it for up to {{ full_refresh_hours }} hours after it is deleted, until SSSD reads every rule again. To stop it sooner, turn it off first: servers see that within about 15 minutes. Or run sss_cache -R on each server after deleting.{% endif %}"
+                            title="Delete" aria-label="Delete {{ r.name }}"><i class="bi bi-trash"></i></button>
+                    </td>
+                </tr>
+                {%- endfor %}
+                <tr class="js-no-match d-none"><td colspan="6" class="text-center text-muted py-4">No rule matches the filter.</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+{% elif not error %}
+<div class="text-center text-muted py-5">No sudo rules yet.</div>
+{% endif %}
+
+<div class="card shadow-sm mt-3">
+    <div class="card-body small">
+        <h2 class="h6"><i class="bi bi-clock-history me-1"></i> How long a change takes to reach a server</h2>
+        <ul class="mb-0">
+            <li>A new or changed rule: within about 15 minutes, SSSD's smart refresh.</li>
+            <li>A deleted rule: up to {{ full_refresh_hours }} hours, SSSD's full refresh, because the smart refresh does not see deletions. <strong>Turn a rule off</strong> first to stop it within 15 minutes, then delete it.</li>
+            <li>A disabled user, or one taken out of a group: up to 90 minutes, while SSSD keeps its copy of the user, even for a rule without a password.</li>
+            <li>On a server, <code>sss_cache -R</code> makes it read the rules again now, and <code>sss_cache -u &lt;user&gt;</code> the user. Both are safe while every DC is down: SSSD keeps what it has.</li>
+        </ul>
+    </div>
+</div>
+
+<datalist id="sudoWho"><option value="ALL">{% for n in who | default(value=[]) %}<option value="{{ n }}">{% endfor %}</datalist>
+<datalist id="sudoHosts"><option value="ALL">{% for n in hosts | default(value=[]) %}<option value="{{ n }}">{% endfor %}</datalist>
+
+<div class="modal fade" id="ruleModal" tabindex="-1" data-needs="admin">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <form class="modal-content" method="post" action="/servers/{{ server.id }}/sudo/save">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-terminal me-1"></i> <span class="js-rule-title">{% if form and form.dn %}Edit rule{% else %}Add rule{% endif %}</span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                {% if form and form.error %}
+                <div class="alert alert-danger"><i class="bi bi-exclamation-triangle me-1"></i> {{ form.error }}</div>
+                {% endif %}
+                {% if form and form.warnings %}
+                <div class="alert alert-warning">
+                    <div class="fw-medium mb-1"><i class="bi bi-exclamation-triangle me-1"></i> Make sure this is what you mean:</div>
+                    <ul class="mb-1">{% for w in form.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+                    <div class="small">Below is the rule as it will be written. Save it anyway, or change it.</div>
+                </div>
+                {% endif %}
+                <input type="hidden" name="dn" value="{% if form %}{{ form.dn }}{% endif %}">
+                <input type="hidden" name="seen" value="{% if form %}{{ form.seen }}{% endif %}">
+                <div class="row g-3">
+                    <div class="col-md-5">
+                        <label class="form-label" for="ruleName">Name</label>
+                        <input type="text" id="ruleName" name="name" class="form-control" required maxlength="64" autocomplete="off"
+                            value="{% if form %}{{ form.name }}{% endif %}" {% if form and form.dn %}readonly{% endif %} placeholder="web-admins">
+                        <div class="form-text">Letters, digits, spaces, dots, dashes. It cannot be changed later.</div>
+                    </div>
+                    <div class="col-md-7">
+                        <label class="form-label" for="ruleDescription">Description</label>
+                        <input type="text" id="ruleDescription" name="description" class="form-control" maxlength="1024" value="{% if form %}{{ form.description }}{% endif %}" placeholder="What the rule is for">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleUsers">Who</label>
+                        <div class="input-group input-group-sm mb-1">
+                            <input type="text" class="form-control js-pick" list="sudoWho" placeholder="A user, or %group" aria-label="User or group to add" autocomplete="off">
+                            <button type="button" class="btn btn-outline-secondary js-add" data-to="ruleUsers">Add</button>
+                        </div>
+                        <textarea id="ruleUsers" name="users" class="form-control font-monospace" rows="4" spellcheck="false" placeholder="alice&#10;%linux-admins">{% if form %}{{ form.users }}{% endif %}</textarea>
+                        <div class="form-text">One a line: a user, a group as <code>%name</code>, or <code>ALL</code>. Groups count their nested groups.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleHosts">On which servers</label>
+                        <div class="input-group input-group-sm mb-1">
+                            <input type="text" class="form-control js-pick" list="sudoHosts" placeholder="A computer, or ALL" aria-label="Server to add" autocomplete="off">
+                            <button type="button" class="btn btn-outline-secondary js-add" data-to="ruleHosts">Add</button>
+                        </div>
+                        <textarea id="ruleHosts" name="hosts" class="form-control font-monospace" rows="4" spellcheck="false" placeholder="ALL">{% if form %}{{ form.hosts }}{% else %}ALL{% endif %}</textarea>
+                        <div class="form-text">One a line: <code>ALL</code>, a computer, an address or a network. A computer in the domain is written by its short and its DNS name, because sudo compares the short one.</div>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="ruleCommands">Commands</label>
+                        <textarea id="ruleCommands" name="commands" class="form-control font-monospace" rows="3" spellcheck="false" placeholder="/usr/bin/systemctl restart nginx&#10;sudoedit /etc/nginx/nginx.conf">{% if form %}{{ form.commands }}{% endif %}</textarea>
+                        <div class="form-text">One a line, by full path, with arguments if they must match. <code>ALL</code> for every command. <code>!</code> before a command leaves it out, but that is easy to get around.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleRunAs">Run as</label>
+                        <textarea id="ruleRunAs" name="run_as_users" class="form-control font-monospace" rows="2" spellcheck="false" placeholder="root">{% if form %}{{ form.run_as_users }}{% endif %}</textarea>
+                        <div class="form-text">Empty for root. Or users, <code>%group</code>, <code>#uid</code> or <code>ALL</code>, one a line.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleRunAsGroups">Run as group</label>
+                        <textarea id="ruleRunAsGroups" name="run_as_groups" class="form-control font-monospace" rows="2" spellcheck="false">{% if form %}{{ form.run_as_groups }}{% endif %}</textarea>
+                        <div class="form-text">Usually empty.</div>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="ruleNoPassword" name="no_password" value="1" {% if form and form.no_password %}checked{% endif %}>
+                            <label class="form-check-label" for="ruleNoPassword">Without a password (<code>!authenticate</code>)</label>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleOptions">Other options</label>
+                        <textarea id="ruleOptions" name="options" class="form-control font-monospace" rows="2" spellcheck="false" placeholder='env_keep+="HOME"'>{% if form %}{{ form.options }}{% endif %}</textarea>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleOrder">Order</label>
+                        <input type="number" id="ruleOrder" name="order" class="form-control" min="0" max="1000000" value="{% if form %}{{ form.order }}{% endif %}">
+                        <div class="form-text">When rules disagree, the one with the highest order wins. Usually empty.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleFrom">Valid from (UTC)</label>
+                        <input type="datetime-local" id="ruleFrom" name="not_before" class="form-control" value="{% if form %}{{ form.not_before }}{% endif %}">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="ruleUntil">Valid until (UTC)</label>
+                        <input type="datetime-local" id="ruleUntil" name="not_after" class="form-control" value="{% if form %}{{ form.not_after }}{% endif %}">
+                        <div class="form-text">sudo itself refuses the rule outside these times.</div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn {% if form and form.warnings %}btn-warning{% else %}btn-primary{% endif %}">{% if form and form.warnings %}Save anyway{% else %}Save{% endif %}</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal fade js-row-dialog" id="turnOffModal" tabindex="-1">
+    <div class="modal-dialog">
+        <form class="modal-content" method="post" action="/servers/{{ server.id }}/sudo/turn-off">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-pause-circle me-1"></i> Turn off rule</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" name="dn" data-fill="dn">
+                <p>Turn off <strong data-fill="name"></strong>? Everyone it names is taken off it, so it grants nothing. The audit log keeps who they were.</p>
+                <p class="small text-muted mb-0">Servers see this within about 15 minutes, or at once after <code>sss_cache -R</code>. Delete the rule after {{ full_refresh_hours }} hours, or add people to it again to turn it back on.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Turn off</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal fade js-row-dialog" id="deleteModal" tabindex="-1">
+    <div class="modal-dialog">
+        <form class="modal-content" method="post" action="/servers/{{ server.id }}/sudo/delete">
+            <div class="modal-header">
+                <h5 class="modal-title text-danger"><i class="bi bi-trash me-1"></i> Delete rule</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" name="dn" data-fill="dn">
+                <p>Delete <strong data-fill="name"></strong>?</p>
+                <p class="small mb-0" data-fill="advice"></p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-danger">Delete</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<script>
+(function () {
+    'use strict';
+    const modal = document.getElementById('ruleModal');
+    if (!modal) return;
+    const form = modal.querySelector('form');
+    const field = name => form.elements[name];
+    function fill(r) {
+        const lines = v => (v || []).join('\n');
+        field('dn').value = r ? r.dn : '';
+        field('seen').value = '';
+        field('name').value = r ? r.name : '';
+        field('name').readOnly = !!r;
+        field('description').value = r ? r.description : '';
+        field('users').value = r ? lines(r.users) : '';
+        field('hosts').value = r ? lines(r.hosts) : 'ALL';
+        field('commands').value = r ? lines(r.commands) : '';
+        field('run_as_users').value = r ? lines(r.run_as_users) : '';
+        field('run_as_groups').value = r ? lines(r.run_as_groups) : '';
+        field('options').value = r ? lines(r.options) : '';
+        field('no_password').checked = r ? r.no_password : false;
+        field('order').value = r && r.order !== null ? r.order : '';
+        field('not_before').value = r ? r.not_before_input : '';
+        field('not_after').value = r ? r.not_after_input : '';
+        modal.querySelector('.js-rule-title').textContent = r ? 'Edit rule ' + r.name : 'Add rule';
+        modal.querySelectorAll('.modal-body > .alert').forEach(a => a.remove());
+        const submit = form.querySelector('[type=submit]');
+        submit.textContent = 'Save';
+        submit.className = 'btn btn-primary';
+    }
+    modal.addEventListener('show.bs.modal', function (e) {
+        const from = e.relatedTarget;
+        if (!from) return;
+        if (from.classList.contains('js-edit-rule')) fill(JSON.parse(from.dataset.rule));
+        else if (from.classList.contains('js-new-rule')) fill(null);
+    });
+    modal.querySelectorAll('.js-add').forEach(function (button) {
+        const pick = button.parentElement.querySelector('.js-pick');
+        const add = function () {
+            const value = pick.value.trim();
+            if (!value) return;
+            const to = document.getElementById(button.dataset.to);
+            const have = to.value.split('\n').map(s => s.trim()).filter(Boolean);
+            if (have.length === 1 && have[0] === 'ALL' && value !== 'ALL') have.length = 0;
+            if (!have.some(h => h.toLowerCase() === value.toLowerCase())) have.push(value);
+            to.value = have.join('\n');
+            pick.value = '';
+            pick.focus();
+        };
+        button.addEventListener('click', add);
+        pick.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); add(); }
+        });
+    });
+    {% if form %}
+    document.addEventListener('DOMContentLoaded', () => bootstrap.Modal.getOrCreateInstance(modal).show());
+    {% endif %}
+})();
+</script>
+{% endblock %}

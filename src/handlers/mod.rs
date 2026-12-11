@@ -13,6 +13,7 @@ pub mod setup;
 pub mod sites;
 pub mod spns;
 pub mod ssh_keys;
+pub mod sudo;
 pub mod two_factor;
 pub mod users_csv;
 

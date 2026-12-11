@@ -413,6 +413,13 @@ SSSD as in `docs/linux-login.md`). The schema files are `src/sudo-attributes.ldi
 - **Not tested:** how long a user taken out of a group keeps a rule (likely the same 90-minute
   user cache as a disabled account), and a Windows DC.
 
+**Built:** the schema guide (`sudo.rs`, the two files), `OU=SUDOers` made with the read
+access, the Sudo rules page with add, edit, turn off and delete, the warnings, the audit log, the
+docs, and a DC test that CI runs against Samba 4.19, 4.22 and 4.23 with the schema added. Tested
+on LAB through the page: a rule for `testclient` written by both names, the warnings, and the
+audit log. **Still to do:** the panels and health checks below, and testing a group name with
+capitals and spaces (`%Domain Admins`) on a client.
+
 What this changes in the plan:
 
 - **The schema, as for SSH keys:** detect `sudoRole`. Without it, the page is a guide with the

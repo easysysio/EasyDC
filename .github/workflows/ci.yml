@@ -81,14 +81,21 @@ jobs:
           echo "127.0.0.1 dc1.ci.test dc1" | sudo tee -a /etc/hosts
           docker run -d --name dc --hostname dc1 --privileged \
             -p 127.0.0.1:636:636 -p 127.0.0.1:445:445 \
+            -v "$GITHUB_WORKSPACE/src:/easydc:ro" \
             -e ADMIN_PASSWORD="$password" "$IMAGE" bash -c '
               set -e
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -q
-              apt-get install -y -q samba-ad-dc samba-ad-provision winbind
+              apt-get install -y -q samba-ad-dc samba-ad-provision winbind ldb-tools
               rm -f /etc/samba/smb.conf
               samba-tool domain provision --realm=CI.TEST --domain=CI --server-role=dc \
                 --dns-backend=SAMBA_INTERNAL --host-name=dc1 --adminpass="$ADMIN_PASSWORD"
+              # The schema for sudo rules, added as the Sudo rules page says:
+              # the attributes, then the class, each in a run of its own.
+              for part in sudo-attributes sudo-class; do
+                sed "s/[$]{SCHEMADN}/CN=Schema,CN=Configuration,DC=ci,DC=test/g" /easydc/$part.ldif > /tmp/$part.ldif
+                ldbmodify -H /var/lib/samba/private/sam.ldb /tmp/$part.ldif --option="dsdb:schema update allowed"=true
+              done
               exec samba --foreground --no-process-group --debug-stdout'
 
       - uses: dtolnay/rust-toolchain@stable
@@ -118,6 +125,7 @@ jobs:
         env:
           EASYDC_TEST_DC: ldaps://dc1.ci.test
           EASYDC_TEST_DC_USER: CN=Administrator,CN=Users,DC=ci,DC=test
+          EASYDC_TEST_DC_SUDO: "1"
         run: cargo test --locked dc_tests -- --ignored --test-threads=1
 
       - name: The DC's log

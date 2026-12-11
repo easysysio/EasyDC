@@ -1,7 +1,7 @@
 # Signing in to Linux with your domain account
 
 A Linux server joined to the domain lets people sign in with their domain account, by password
-or by an SSH key kept on the user in EasyDC. This page takes a new server from nothing to a
+or by an SSH key kept on the user in EasyDC, and can take its sudo rules from the directory. This page takes a new server from nothing to a
 working key login. The steps were tested on Ubuntu 24.04 against a Samba domain; on other
 distributions the package names and the SSH service name differ.
 
@@ -134,6 +134,56 @@ To limit who may sign in to a server, whatever keys exist, use sshd, for example
 
 A key sign-in does not get a Kerberos ticket. For network shares, the user runs `kinit`.
 
+## Sudo rules from the directory
+
+With sudo's schema in the domain, the **Sudo rules** page in EasyDC keeps the rules, and SSSD
+gives them to `sudo` on each server. Rules work for users who sign in by password or by key.
+These steps were tested on Ubuntu 24.04 with Samba 4.19.
+
+1. Install SSSD's sudo module. Without it, sudo prints "unable to load libsss_sudo.so", even when
+   `nsswitch.conf` already names `sss`:
+
+    ```bash
+    sudo apt install libsss-sudo
+    ```
+
+2. Check that sudo asks SSSD. The line should be `sudoers: files sss`; add it if it is missing:
+
+    ```bash
+    grep sudoers /etc/nsswitch.conf
+    ```
+
+3. Add `sudo` to the `services` line in the `[sssd]` section of `/etc/sssd/sssd.conf`, so that it
+   reads `services = nss, pam, ssh, sudo`, then restart SSSD:
+
+    ```bash
+    sudo systemctl restart sssd
+    ```
+
+4. As a user a rule names, list what they may run. A rule from the directory is listed like one
+   from `/etc/sudoers`:
+
+    ```bash
+    sudo -l
+    ```
+
+Rules in `/etc/sudoers` still work; `files` comes first.
+
+**How long a change takes.** SSSD reads the rules that changed every 15 minutes, and every rule
+every 6 hours. Run `sudo sss_cache -R` to make it read them now.
+
+| In EasyDC | On the server |
+|---|---|
+| Add or change a rule | Within about 15 minutes (12 in our test) |
+| Turn a rule off | Within about 15 minutes (3 in our test) |
+| Delete a rule | Up to 6 hours. Turn it off first |
+| Disable a user, or take them out of a group | Up to 90 minutes, even for a rule without a password. `sudo sss_cache -u <user>` makes it immediate |
+| Every DC down | Rules keep working from SSSD's cache |
+
+If clients use full names (`use_fully_qualified_names = True`), sudo looks for
+`alice@example.com`, which EasyDC does not write. Keep the default, `False`, on servers that take
+sudo rules from the directory.
+
 ## When it does not work
 
 | What you see | What it means |
@@ -145,6 +195,10 @@ A key sign-in does not get a Kerberos ticket. For network shares, the user runs 
 | `Server accepts key`, then `Connection closed` | The server refused the session. Read `journalctl -u ssh`. `pam_sss ... 4 (System error)` is the GPO line in step 2 |
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
 | `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
+| `unable to load /usr/lib/…/libsss_sudo.so` | `libsss-sudo` is not installed. Install it, then restart SSSD |
+| `sudo -l` lists no rule from the directory | Run `sudo sss_cache -R` and try again. If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
+| A rule for one server does not apply on it | sudo compares the server's short name. Pick the computer on the page, which writes both names, or add the short name |
+| A deleted rule still works | SSSD has not read every rule again yet. Run `sudo sss_cache -R` |
 
 The SSSD logs are in `/var/log/sssd/`. To get more detail, set `debug_level = 6` under
 `[domain/example.com]` and `[pam]`, restart SSSD, and try again.

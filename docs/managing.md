@@ -622,6 +622,71 @@ Samba's `dns-<host>` account.
 Changing a user's SPN needs Edit on Users, and a computer's needs Edit on Computers.
 Changes are recorded in the audit log as `spn.add` and `spn.remove`.
 
+## Sudo rules
+
+**Sudo rules** on the server page says who may run which commands as root on your Linux servers.
+The rules are kept in the directory in sudo's own `sudoRole` form, and SSSD on each server reads
+them, so one place decides who is root where. How to set a server up is in
+[Signing in to Linux](linux-login.md#sudo-rules-from-the-directory).
+
+**Once per forest, extend the schema.** Samba has no sudo rules in its schema, so the page starts
+with a short guide. It gives two files made for your forest from sudo's own
+`schema.ActiveDirectory`: the ten attributes first, then the `sudoRole` class. Apply each in a run
+of its own on the DC that holds the schema master role, with Samba stopped. **A schema change
+cannot be undone**, so back that DC up first. If a run stopped half way, the guide marks what is
+already in. The other DCs get the schema by replication.
+
+**Where rules are kept.** EasyDC puts new rules in `OU=SUDOers` under the domain, and makes it
+when you add the first one. sudo's schema gives its rules no read access of their own, so without
+help no server could read them. When EasyDC makes the OU it lets Authenticated Users read it and
+everything in it, as they may read users and groups. If the OU was made some other way without
+that, the page says so and offers to fix it. Rules elsewhere in the domain are listed too, since
+SSSD reads them as well, and one that the domain's computers may not read is marked **Not
+readable**.
+
+**Adding or changing a rule.** For each rule:
+
+- **Who**: users, groups as `%name`, or `ALL`. Pick them from the directory. A group counts its
+  nested groups. Names are written in lower case, as SSSD gives them.
+- **On which servers**: `ALL`, computers from the domain, addresses or networks. A computer is
+  written by its short name and its DNS name, because sudo compares the server's short name
+  unless its `fqdn` option is on.
+- **Commands**: by full path, with arguments if they must match, or `ALL`. `sudoedit` and a path
+  lets someone edit one file.
+- **Run as** (root when empty), **without a password**, other sudo options, the **order** that
+  decides between rules that disagree, and **valid from** and **until** (UTC). sudo itself
+  refuses a rule outside its dates; the page marks it **Ended** or **Not yet**.
+
+Before saving, EasyDC asks you to make sure when a rule:
+
+- asks no password,
+- allows every command to `ALL`, Domain Users, Domain Computers or a group of 50 members or more,
+- allows every command on every server,
+- leaves a command out with `!`, which is easy to get around,
+- names a user, group or computer that is not in the domain.
+
+The form then shows the rule as it will be written. **Save anyway** writes it.
+
+**Turning a rule off, and deleting it.** SSSD sees a changed rule within about 15 minutes, but it
+does not see a deleted one until it reads every rule again, up to 6 hours later. So a deleted rule
+keeps working on servers that have it. **Turn off** takes everyone off the rule, which servers see
+within 15 minutes, and the audit log keeps who they were. Delete the rule after 6 hours; the
+delete dialog says when that time has passed. To make a server see any change at once, run
+`sss_cache -R` on it.
+
+**What else to know**
+
+- **Disabling a user, or taking them out of a group, is slow to stop their sudo rules.** SSSD
+  checks its own copy of the user, kept up to 90 minutes, even for a rule without a password. To
+  stop someone at once, also run `sss_cache -u <user>` on the servers they use.
+- **Rules keep working while every DC is down.** SSSD keeps them, and `sss_cache -R` does not
+  throw them away.
+- A rule's name cannot be changed. Make a new rule and delete the old one.
+
+Only an **admin** may change sudo rules: a rule is root on the servers it names. Every change is
+in the audit log as `sudo.rule_add`, `sudo.rule_edit` (with what changed), `sudo.rule_turn_off`,
+`sudo.rule_delete` and `sudo.grant_read`.
+
 ## EasyDC accounts
 
 **Settings**, at the bottom of the sidebar, manages who can sign in to *EasyDC*. The first account is

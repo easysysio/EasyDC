@@ -485,3 +485,84 @@ async fn every_dcs_sysvol_is_compared() {
     })
     .await;
 }
+
+/// A sudo rule from start to end, in OU=SUDOers. On a domain without sudo's
+/// schema it is skipped, unless EASYDC_TEST_DC_SUDO is set, as CI does after
+/// adding the schema to its DCs.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn a_sudo_rule_from_start_to_end() {
+    use crate::sudo;
+    in_test_ou(async |server, conn, base_dn, _ou| {
+        let schema_dn = crate::fsmo::Partitions::read(conn, base_dn).await.schema;
+        if !sudo::schema(conn, &schema_dn).await?.ready() {
+            check!(std::env::var("EASYDC_TEST_DC_SUDO").is_err(), "EASYDC_TEST_DC_SUDO is set, but the DC has no sudo schema");
+            eprintln!("skipped: the test DC has no sudo schema");
+            return Ok(());
+        }
+        let had_place = sudo::place(conn, base_dn).await?.exists;
+        let now = crate::health::now_unix();
+        let dc = ldap::url_place(&server.ldap_url).0;
+        let short = dc.split('.').next().unwrap_or(&dc).to_lowercase();
+        let name = unique("EasyDC test sudo ");
+        let input = sudo::Input {
+            name: name.clone(),
+            users: "Administrator\n%Domain Admins".into(),
+            hosts: short.clone(),
+            // Paths are case-sensitive, and so is the attribute that holds them.
+            commands: "/usr/bin/id\n/usr/bin/ID".into(),
+            no_password: true,
+            ..Default::default()
+        };
+        let steps: LdapResult<()> = async {
+            let mut rule = sudo::check(&input)?;
+            let (hosts, unknown) = sudo::resolve_hosts(conn, base_dn, &rule.hosts).await?;
+            check!(unknown.is_empty(), "the DC {short} is not found as a computer");
+            check!(hosts.len() == 2 && hosts[0] == short && hosts[1].starts_with(&format!("{short}.")), "the DC by both names: {hosts:?}");
+            rule.hosts = hosts;
+            let named = sudo::look_up(conn, base_dn, &rule.users).await?;
+            check!(named.iter().all(|n| n.found), "Administrator and Domain Admins are found: {named:?}");
+            let dn = sudo::add(conn, base_dn, &rule).await?;
+            let place = sudo::place(conn, base_dn).await?;
+            check!(place.exists && place.readable, "OU=SUDOers lets computers read: {place:?}");
+
+            let found = sudo::find(conn, base_dn, &dn, now).await?;
+            check!(found.readable == Some(true), "computers may read the new rule, through the OU");
+            check!(found.state == sudo::State::Active && found.no_password, "{:?}, no password {}", found.state, found.no_password);
+            // Samba keeps a multi-valued attribute's values in no set order.
+            let sorted = |v: &[String]| {
+                let mut v = v.to_vec();
+                v.sort();
+                v
+            };
+            check!(sorted(&found.users) == ["%domain admins", "administrator"], "users {:?}", found.users);
+            check!(sorted(&found.commands) == ["/usr/bin/ID", "/usr/bin/id"], "commands {:?}", found.commands);
+            check!(sudo::list(conn, base_dn, now).await?.iter().any(|r| r.dn == dn), "the rule is listed");
+
+            // Samba takes Active Directory's form of a time, and the rule reads as ended.
+            rule.not_after = Some(now - 3600);
+            sudo::update(conn, &dn, &rule).await?;
+            let ended = sudo::find(conn, base_dn, &dn, now).await?;
+            check!(ended.state == sudo::State::Ended, "a rule past its end is {:?}", ended.state);
+
+            sudo::turn_off(conn, &dn).await?;
+            let off = sudo::find(conn, base_dn, &dn, now).await?;
+            check!(off.state == sudo::State::TurnedOff && off.users.is_empty(), "turned off: {:?} {:?}", off.state, off.users);
+
+            sudo::delete(conn, &dn).await?;
+            check!(sudo::find(conn, base_dn, &dn, now).await.is_err(), "the deleted rule is still found");
+            let admin = format!("CN=Administrator,CN=Users,{base_dn}");
+            check!(sudo::find(conn, base_dn, &admin, now).await.is_err(), "a user is taken for a sudo rule");
+            Ok(())
+        }
+        .await;
+        // Whatever happened, leave no rule behind, and no OU this test made.
+        let rule_dn = format!("CN={},{}", ldap::dn_escape(&name), sudo::ou_dn(base_dn));
+        let _ = conn.delete(&rule_dn).await;
+        if !had_place {
+            let _ = conn.delete(&sudo::ou_dn(base_dn)).await;
+        }
+        steps
+    })
+    .await;
+}

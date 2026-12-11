@@ -138,6 +138,8 @@ pub fn need(method: &Method, route: &str) -> Need {
         "ous" => Need::Edit(Area::Ous),
         // A user's SPN needs Users, a computer's needs Computers.
         "spns" => Need::Handler,
+        // A sudo rule is root on the servers it names.
+        "sudo" => Need::Admin,
         _ => Need::Admin,
     }
 }
@@ -334,6 +336,10 @@ mod tests {
             "/servers/:id/health/show",
             "/servers/:id/users/:username/ssh-keys/add",
             "/servers/:id/users/:username/ssh-keys/remove",
+            "/servers/:id/sudo/save",
+            "/servers/:id/sudo/turn-off",
+            "/servers/:id/sudo/delete",
+            "/servers/:id/sudo/grant-read",
             "/settings/accounts/new",
             "/settings/accounts/:username/delete",
             "/settings/accounts/:username/permissions",
@@ -343,6 +349,8 @@ mod tests {
             assert_eq!(post(admin_only), Need::Admin, "{admin_only}");
         }
         assert_eq!(need(&Method::GET, "/servers/:id/health"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/sudo"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/sudo/schema/:file"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/users/:username/ssh-keys"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/schema/:file"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/status"), Need::Anyone);
