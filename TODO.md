@@ -246,7 +246,7 @@ Still to test, but not holding up the release:
 
 ## 0.8.0: SYSVOL drift detection
 
-Ready to release. GPO links and editing GPO settings moved to the next section, with
+Released on 2026-12-09. GPO links and editing GPO settings moved to the next section, with
 **Protect edits**, which needs editing first.
 
 So that an edit cannot quietly reach only some DCs.
@@ -375,33 +375,80 @@ is down, and nothing is in SYSVOL, so nothing can drift. Samba's GPO sudo rules 
 key attribute, the schema change cannot be undone; this is sudo's own standard schema, and the
 user already accepted one schema change for SSH keys.
 
-- **Test it on LAB first**, on the Linux client: the schema on LAB or LAB26, a rule for a group
-  (`%group`, nested groups too), the two client lines, `sudo -l`, a rule for one host, a rule
-  without a password, a disabled user, and a DC that is down. Time how long adding and removing
-  a rule takes to apply (SSSD's defaults: a smart refresh every 15 minutes, a full one every 6
-  hours) and that `sss_cache -R` makes it immediate. Check what `sudoNotBefore` and
-  `sudoNotAfter` need on the client.
+**Tested on LAB on 2026-12-11**, Samba 4.19.5 and the Ubuntu 24.04 client (`testclient`,
+SSSD as in `docs/linux-login.md`). The schema files are `src/sudo-attributes.ldif` and
+`src/sudo-class.ldif`, made from sudo's `docs/schema.ActiveDirectory` without the
+`distinguishedName` and `instanceType` lines, and applied with `ldbmodify` as for SSH keys
+(`Modified 10 records`, then `1`). They reached TESTDC2 at once. What was found:
+
+- **SSSD saw no rules at first.** sudo's schema gives `sudoRole` no
+  `defaultSecurityDescriptor`, so a rule gets only inherited permissions, and none of them let
+  the client's computer account read it: Pre-Windows 2000 Compatible Access may read users and
+  groups, not `sudoRole`. Fixed by giving `OU=SUDOers` "Authenticated Users may read",
+  inherited (`(A;CI;RPLCLORC;;;AU)`), the same read access users and groups have.
+- **Nested groups work:** `%group` for a group the user is in only through another.
+- **`!authenticate` works** (`NOPASSWD`), and a rule for another host is left out.
+- **A host rule needs the short name too.** `sudoHost: testclient.lab.test` alone did not
+  match, because sudo compares with `gethostname()` (`testclient`) unless `fqdn` is set.
+  Adding `testclient` made it match.
+- **How fast changes arrive, with SSSD's defaults:** a new or edited rule in about 12
+  minutes; an edit that removes a rule's users in about 3 (at most 15, the smart refresh). A
+  **deleted rule kept working** for 20 minutes and more: the smart refresh asks for changed
+  rules and does not see deletions, so it lasts until the full refresh, up to 6 hours.
+  `sss_cache -R` on the client removed it at once.
+- **A disabled account kept using a rule without a password** from its open session for
+  about 21 minutes. SSSD's account check uses its cached copy of the user, up to
+  `entry_cache_timeout` (90 minutes). Then sudo said "PAM account management error". To stop
+  someone at once: `sss_cache -u <user>` on the servers they use.
+- **End dates work with no client setting:** SSSD passes `sudoNotAfter` on and sudo enforces
+  it (`sudo_timed` is not needed). Samba only accepts AD's form, `20261210000000.0Z`, and
+  refuses the `20261210000000Z` sudo's docs use. `sudo -l` still lists an ended rule, with
+  `NOTAFTER=`.
+- **DCs down:** with one down, SSSD used the other at once; with both down, the rules stayed
+  listed and a rule without a password still ran, account check included. `sss_cache -R`
+  with no DC keeps the rules, so it is safe at any time.
+- **Client setup on Ubuntu:** `libsss-sudo` must be installed. `nsswitch.conf` already had
+  `sudoers: files sss` without it, so sudo printed "unable to load libsss_sudo.so" until it
+  was.
+- **Not tested:** how long a user taken out of a group keeps a rule (likely the same 90-minute
+  user cache as a disabled account), and a Windows DC.
+
+What this changes in the plan:
+
 - **The schema, as for SSH keys:** detect `sudoRole`. Without it, the page is a guide with the
-  schema files made for the forest from sudo's `schema.ActiveDirectory` (the attributes first,
-  then the class, each in a run of its own), applied on the schema master with schema updates
-  allowed. Back up first: it cannot be undone.
-- **A Sudo rules page:** list, add, edit and delete rules, kept in `OU=SUDOers` (made on first
-  use). Rules elsewhere are listed too, since SSSD searches the whole domain by default. For
-  each: a name; who (users and groups picked from the directory); on which hosts (all, or
-  computers from the domain); which commands (all, or absolute paths, with a `!` exclusion
-  shown plainly); run as (root by default); options; order; and valid from and until.
+  two files for the forest, applied on the schema master with schema updates allowed. Back up
+  first: it cannot be undone. Consider adding a `defaultSecurityDescriptor` that lets
+  Authenticated Users read to the class file, for domains that do not have the schema yet,
+  and test it on LAB26.
+- **`OU=SUDOers`, made on first use, gets the read permission above.** Without it no client
+  sees any rule. Rules elsewhere are listed too, since SSSD searches the whole domain, with a
+  warning when the computers cannot read one.
+- **A Sudo rules page:** list, add, edit and delete rules. For each: a name; who (users and
+  groups picked from the directory); on which hosts (all, or computers from the domain,
+  written as both the short name and the DNS name); which commands (all, or absolute paths,
+  with a `!` exclusion shown plainly); run as (root by default); options; order; and valid
+  from and until, written as `YYYYMMDDHHMMSS.0Z`. A rule past its end date is shown as ended.
+- **Removing a rule says how long it lasts.** Deleting at once leaves it working for up to 6
+  hours. Offer to turn it off first by removing its users, which clients see within 15
+  minutes, and say to run `sss_cache -R` on the servers to make it immediate. Decide whether
+  EasyDC deletes the turned-off rule later by itself.
 - **Admins only**, as for SSH keys: a sudo rule is root on the servers it names. Every change
   in the audit log, with what changed.
 - **Warn before saving** a rule without a password (`!authenticate`), all commands for a big
   group such as Domain Users, all commands on all hosts, a `!` exclusion (easy to get around:
   say so), or a user or group that does not exist.
+- **Say what disabling does not do at once.** Disabling a user, or taking them out of a group,
+  stops their sudo rules only when SSSD refreshes the user, up to 90 minutes. Say so where a
+  user with sudo rules is disabled, with `sss_cache -u`.
 - **Where people look:** a user's panel shows the rules that reach them, directly or through
   groups, and where; a computer's panel the rules for that host; a group's panel the rules that
   name it.
 - **Health checks:** a rule giving all commands to a big group, a rule naming a user or group
-  that no longer exists, a disabled account that a rule still names, a rule past its end date.
-- **Docs:** the client steps in `docs/linux-login.md`, with how long a change takes and
-  `sss_cache -R`, and a section in `docs/managing.md`.
+  that no longer exists, a disabled account that a rule still names, a rule past its end date,
+  and a rule the computers cannot read.
+- **Docs:** the client steps in `docs/linux-login.md` (`libsss-sudo`, `sudo` in SSSD's
+  services, `sudoers: files sss`), with how long a change takes, `sss_cache -R` and
+  `sss_cache -u`, and a section in `docs/managing.md`.
 - **CI:** the DC tests add the schema to the throwaway DCs, then add, change and remove a rule.
 - **Samba's GPO sudo rules** are only shown: SYSVOL drift detection marks the GPOs that hold
   them. EasyDC does not edit them.
