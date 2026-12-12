@@ -134,6 +134,14 @@ fn checked_view(dn: &str, c: &Checked, f: &SaveForm) -> FormView {
     }
 }
 
+/// Whether the warnings sent back with the form are the ones the admin was
+/// shown. A browser sends every line break in a form back as CRLF, the
+/// hidden field's too, so with two warnings or more the text never matched
+/// and Save anyway asked again and again.
+fn saw_these(seen: &str, warnings: &[String]) -> bool {
+    seen.replace("\r\n", "\n") == warnings.join("\n")
+}
+
 /// Said only if it is true when the page loads.
 fn done_message(rules: &[Rule], d: &Done) -> Option<String> {
     let found = rules.iter().find(|r| r.name.eq_ignore_ascii_case(&d.rule));
@@ -308,7 +316,7 @@ pub async fn save(State(state): State<AppState>, CurrentUser(actor): CurrentUser
         if unreadable {
             warnings.push("The domain's computers may not read this rule, so no server will use it. Fix the read access first.".to_string());
         }
-        if !warnings.is_empty() && f.seen != warnings.join("\n") {
+        if !warnings.is_empty() && !saw_these(&f.seen, &warnings) {
             let mut v = checked_view(f.dn.trim(), &checked, &f);
             v.seen = warnings.join("\n");
             v.warnings = warnings;
@@ -484,6 +492,16 @@ mod tests {
         c.insert("ou_dn", "OU=SUDOers,DC=lab,DC=test");
         extra(&mut c);
         t.render("sudo.html", &c).unwrap()
+    }
+
+    #[test]
+    fn save_anyway_takes_the_warnings_back_as_a_browser_sends_them() {
+        let two = vec!["No password is asked.".to_string(), "Every command on every server.".to_string()];
+        assert!(saw_these("No password is asked.\r\nEvery command on every server.", &two), "CRLF, as a browser sends it");
+        assert!(saw_these("No password is asked.\nEvery command on every server.", &two), "LF, as the page has it");
+        assert!(saw_these("No password is asked.", &two[..1]), "one warning has no line break");
+        assert!(!saw_these("No password is asked.", &two), "a warning added since is asked about");
+        assert!(!saw_these("", &two), "the first save");
     }
 
     #[test]
