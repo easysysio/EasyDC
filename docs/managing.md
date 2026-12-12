@@ -689,6 +689,11 @@ still has rules, the tab says how long servers may let them use them.
 - **Rules keep working while every DC is down.** SSSD keeps them, and `sss_cache -R` does not
   throw them away.
 - A rule's name cannot be changed. Make a new rule and delete the old one.
+- **A rule cannot name an OU.** sudo knows users, groups and servers, not OUs. For the people in an
+  OU, put them in a group and name the group. Servers are named one by one, or by network; a
+  group of computers is not something sudo can match either.
+- The [health check](health-check.md) warns about rules that give every command to a big group,
+  name a missing or disabled account, have ended, or cannot be read by the servers.
 
 Only an **admin** may change sudo rules: a rule is root on the servers it names. Every change is
 in the audit log as `sudo.rule_add`, `sudo.rule_edit` (with what changed), `sudo.rule_turn_off`,

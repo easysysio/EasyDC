@@ -34,6 +34,8 @@ runs it again. The server's Overview runs it too, and lists warnings and failure
 | **Security** | krbtgt password age | The domain's krbtgt password has not changed for over a year. A ticket forged with a stolen copy of it works until it changes. [How to change it](#changing-the-krbtgt-password) |
 | **Security** | Guest account | The Guest account is enabled |
 | **Security** | Pre-Windows 2000 Compatible Access | Everyone or Anonymous Logon is in the group, so users and groups can be read without signing in. Authenticated Users, the default, is fine. Members are matched by SID, so this finds Anonymous Logon even when `samba-tool group listmembers` does not show it |
+| **Security** | Who sudo rules name | A [sudo rule](managing.md#sudo-rules) gives every command to `ALL`, Domain Users, Domain Computers or a group with 50 members or more, or names a disabled account, or a user or group that is not in the directory. Whoever is later given a missing name gets its rule. Rules that have ended are not looked at |
+| **Hygiene** | Sudo rules that do nothing | A rule is past its end date, or the servers may not read it. A rule turned off on purpose is not a finding |
 | **Hygiene** | Stale computers | Enabled computer accounts with no logon for **90 days** |
 | **Hygiene** | Password flags | Accounts flagged *password not required* (fail) |
 

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use crate::ldap::{self, base_dn_to_domain, LdapResult};
 use crate::models::Server;
 use crate::remediate;
+use crate::sudo;
 
 pub const PASS: &str = "pass";
 pub const WARN: &str = "warn";
@@ -144,7 +145,7 @@ impl HealthReport {
 
 /// Every check's id, for what may be hidden. A test keeps it in step with
 /// the checks themselves.
-pub const CHECK_IDS: [&str; 22] = [
+pub const CHECK_IDS: [&str; 24] = [
     "own_dc",
     "clock_skew",
     "functional_levels",
@@ -164,9 +165,11 @@ pub const CHECK_IDS: [&str; 22] = [
     "krbtgt_password",
     "guest_account",
     "pre_windows_2000",
+    "sudo_access",
     "password_policy",
     "stale_computers",
     "password_hygiene",
+    "sudo_no_effect",
 ];
 
 /// A finding someone chose not to see, as the database keeps it. An empty
@@ -1549,6 +1552,151 @@ fn judge_user_spns(c: CheckResult, found: &[Found], asked_all: bool) -> CheckRes
     }
 }
 
+/// The sudo rules, and what the directory knows of the names in them. None on
+/// a domain without sudo's schema.
+async fn read_sudo(conn: &mut ldap3::Ldap, base_dn: &str) -> SudoRead {
+    let schema_dn = crate::fsmo::Partitions::read(conn, base_dn).await.schema;
+    if !sudo::schema(conn, &schema_dn).await?.ready() {
+        return Ok(None);
+    }
+    let rules = sudo::list(conn, base_dn, now_unix()).await?;
+    let named = sudo::look_up(conn, base_dn, &sudo::names_in(&rules)).await?;
+    Ok(Some((rules, named)))
+}
+
+type SudoRead = LdapResult<Option<(Vec<sudo::Rule>, Vec<sudo::Named>)>>;
+
+/// Who the sudo rules let in: a big group with every command, a name that is
+/// gone, a disabled account.
+fn check_sudo_access(read: &SudoRead) -> CheckResult {
+    let c = CheckResult::new("sudo_access", "Security", "Who sudo rules name").link("Sudo rules", "sudo");
+    match read {
+        Err(e) => c.skipped(format!("The sudo rules could not be read: {e}")),
+        Ok(None) => c.set(PASS, "The domain has no sudo rules"),
+        Ok(Some((rules, named))) => judge_sudo_access(c, rules, named),
+    }
+}
+
+/// Rules that look as if they grant something, and do not.
+fn check_sudo_no_effect(read: &SudoRead) -> CheckResult {
+    let c = CheckResult::new("sudo_no_effect", "Hygiene", "Sudo rules that do nothing").link("Sudo rules", "sudo");
+    match read {
+        Err(e) => c.skipped(format!("The sudo rules could not be read: {e}")),
+        Ok(None) => c.set(PASS, "The domain has no sudo rules"),
+        Ok(Some((rules, _))) => judge_sudo_no_effect(c, rules),
+    }
+}
+
+/// Samba returns a rule's values in no set order, so the lines are sorted: a
+/// finding hidden until it changes must not come back for nothing.
+fn list_sorted(mut c: CheckResult, kinds: Vec<Vec<String>>) -> CheckResult {
+    let mut lines = Vec::new();
+    for mut kind in kinds {
+        kind.sort();
+        kind.dedup();
+        lines.extend(kind);
+    }
+    let more = lines.len().saturating_sub(LISTED);
+    for l in lines.into_iter().take(LISTED) {
+        c = c.line(l);
+    }
+    if more > 0 {
+        c = c.line(format!("… and {more} more"));
+    }
+    c
+}
+
+fn judge_sudo_access(c: CheckResult, rules: &[sudo::Rule], named: &[sudo::Named]) -> CheckResult {
+    if rules.is_empty() {
+        return c.set(PASS, "The domain has no sudo rules");
+    }
+    let (mut broad, mut disabled, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    let mut hints = Vec::new();
+    let mut flagged = 0;
+    for r in rules.iter().filter(|r| r.state != sudo::State::Ended) {
+        let before = broad.len() + disabled.len() + missing.len();
+        let mut many = Vec::new();
+        for (left_out, name) in r.users.iter().map(|u| sudo::normal(u)) {
+            if name == "ALL" {
+                if !left_out {
+                    many.push("everyone (ALL)".to_string());
+                }
+                continue;
+            }
+            let Some(n) = named.iter().find(|n| n.value == name) else { continue };
+            if !n.found {
+                let what = if name.starts_with('%') { "group" } else { "user" };
+                let plain = name.trim_start_matches('%');
+                missing.push(if left_out {
+                    format!("{}: leaves out the {what} {plain}, which is not in the directory", r.name)
+                } else {
+                    format!("{}: names the {what} {plain}, which is not in the directory", r.name)
+                });
+            } else if !left_out && n.disabled {
+                disabled.push(format!("{}: names {name}, a disabled account", r.name));
+            } else if !left_out && n.big {
+                many.push(name);
+            }
+        }
+        if !many.is_empty() && r.commands.iter().any(|c| c == "ALL") {
+            many.sort();
+            let everywhere = if r.hosts.iter().any(|h| h == "ALL") { ", on every server" } else { "" };
+            broad.push(format!("{}: every command for {}{everywhere}", r.name, many.join(", ")));
+        }
+        if broad.len() + disabled.len() + missing.len() > before {
+            flagged += 1;
+        }
+    }
+    if flagged == 0 {
+        return c.set(PASS, "No sudo rule gives every command to a big group, or names a missing or disabled account");
+    }
+    if !broad.is_empty() {
+        hints.push("Every command for a big group makes each of its members root: name a small group, or only the commands they need.");
+    }
+    if !disabled.is_empty() {
+        hints.push("A disabled account gets its rules back when it is enabled again: take it off the rule if it is gone for good.");
+    }
+    if !missing.is_empty() {
+        hints.push("A name that is not in the directory may be mistyped, renamed or deleted, and whoever is given that name later gets the rule: correct it or take it off. If it is an account local to the servers, hide this finding until it changes.");
+    }
+    list_sorted(c, vec![broad, disabled, missing])
+        .fix(hints.join(" "))
+        .set(WARN, format!("{} to look at", plural(flagged, "sudo rule", "sudo rules")))
+}
+
+fn judge_sudo_no_effect(c: CheckResult, rules: &[sudo::Rule]) -> CheckResult {
+    if rules.is_empty() {
+        return c.set(PASS, "The domain has no sudo rules");
+    }
+    let (mut unreadable, mut ended) = (Vec::new(), Vec::new());
+    let mut flagged = 0;
+    for r in rules {
+        let (hidden, over) = (r.readable == Some(false), r.state == sudo::State::Ended);
+        if hidden {
+            unreadable.push(format!("{}: servers cannot read it", r.name));
+        }
+        if over {
+            ended.push(format!("{}: ended on {}", r.name, r.not_after.as_deref().unwrap_or("a past date")));
+        }
+        if hidden || over {
+            flagged += 1;
+        }
+    }
+    if flagged == 0 {
+        return c.set(PASS, "No sudo rule has ended, or is closed to the servers");
+    }
+    let mut hints = Vec::new();
+    if !unreadable.is_empty() {
+        hints.push("SSSD reads rules as the server's computer account, so it never sees a rule that account may not read. Let Authenticated Users read it: for the rules in OU=SUDOers, the Sudo rules page offers this.");
+    }
+    if !ended.is_empty() {
+        hints.push("Delete a rule that has ended, or give it a new end if it is still needed.");
+    }
+    list_sorted(c, vec![unreadable, ended])
+        .fix(hints.join(" "))
+        .set(WARN, format!("{} no effect", if flagged == 1 { "1 sudo rule has".to_string() } else { format!("{flagged} sudo rules have") }))
+}
+
 /// A forged ticket (golden ticket) made with krbtgt's key works until that
 /// password changes. The domain's own krbtgt is RID 502; a read-only DC's
 /// `krbtgt_…` accounts are not looked at.
@@ -1749,6 +1897,8 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         domain_sid,
     };
 
+    let sudo = read_sudo(&mut conn, &base_dn).await;
+
     let checks = vec![
         judge_own_dc(server, fallback.as_ref()),
         check_clock_skew(&mut conn).await,
@@ -1770,8 +1920,10 @@ pub async fn run(server: &Server) -> LdapResult<HealthReport> {
         check_krbtgt_password(&mut conn, &ctx).await,
         check_guest_account(&mut conn, &ctx).await,
         check_pre_windows_2000(&mut conn, &ctx).await,
+        check_sudo_access(&sudo),
         check_stale_computers(&mut conn, &ctx).await,
         check_password_hygiene(&mut conn, &ctx).await,
+        check_sudo_no_effect(&sudo),
     ];
 
     Ok(HealthReport {
@@ -2271,6 +2423,101 @@ mod password_tests {
         assert_eq!((old.summary.as_str(), &old.detail), (older.summary.as_str(), &older.detail), "a day later, the same finding");
         let fix = old.remediation.unwrap();
         assert!(fix.contains("chgkrbtgtpass") && fix.contains("Change it once"), "Samba's procedure, not Windows's: {fix}");
+    }
+
+    fn sudo_rule(name: &str, users: &[&str], commands: &[&str]) -> sudo::Rule {
+        let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        sudo::Rule {
+            dn: format!("CN={name},OU=SUDOers,DC=lab,DC=test"),
+            name: name.into(),
+            description: String::new(),
+            users: all(users),
+            hosts: all(&["ALL"]),
+            commands: all(commands),
+            run_as_users: vec![],
+            run_as_groups: vec![],
+            options: vec![],
+            no_password: false,
+            order: None,
+            not_before: None,
+            not_after: None,
+            not_before_input: String::new(),
+            not_after_input: String::new(),
+            state: sudo::State::Active,
+            elsewhere: None,
+            readable: Some(true),
+            changed_unix: 0,
+        }
+    }
+
+    fn known(value: &str, found: bool, big: bool, disabled: bool) -> sudo::Named {
+        sudo::Named { value: value.into(), found, big, disabled }
+    }
+
+    #[test]
+    fn sudo_rules_are_judged_by_who_they_name() {
+        let named = [
+            known("%domain users", true, true, false),
+            known("%ops", true, false, false),
+            known("bob", true, false, true),
+            known("gone", false, false, false),
+        ];
+        let judge = |rules: &[sudo::Rule]| judge_sudo_access(check("sudo_access"), rules, &named);
+        assert_eq!(judge(&[]).status, PASS);
+        assert_eq!(judge(&[sudo_rule("ops", &["%ops"], &["ALL"])]).status, PASS, "a small group may have every command");
+        assert_eq!(judge(&[sudo_rule("uptime", &["%Domain Users"], &["/usr/bin/uptime"])]).status, PASS, "a big group may have one command");
+
+        let c = judge(&[
+            sudo_rule("a", &["%Domain Users", "ALL"], &["ALL"]),
+            sudo_rule("b", &["LAB\\bob", "gone"], &["/usr/bin/id"]),
+            sudo_rule("c", &["%ops", "!gone", "!bob"], &["/usr/bin/id"]),
+        ]);
+        assert_eq!((c.status, c.summary.as_str()), (WARN, "3 sudo rules to look at"));
+        assert_eq!(c.detail, [
+            "a: every command for %domain users, everyone (ALL), on every server",
+            "b: names bob, a disabled account",
+            "b: names the user gone, which is not in the directory",
+            "c: leaves out the user gone, which is not in the directory",
+        ]);
+
+        // Samba gives the values in any order, and the finding stays the same.
+        let turned = judge(&[
+            sudo_rule("c", &["!bob", "!gone", "%ops"], &["/usr/bin/id"]),
+            sudo_rule("b", &["gone", "LAB\\bob"], &["/usr/bin/id"]),
+            sudo_rule("a", &["ALL", "%Domain Users"], &["ALL"]),
+        ]);
+        assert_eq!(turned.detail, c.detail);
+
+        let mut ended = sudo_rule("old", &["ALL", "gone"], &["ALL"]);
+        ended.state = sudo::State::Ended;
+        assert_eq!(judge(&[ended]).status, PASS, "an ended rule lets no one in");
+    }
+
+    #[test]
+    fn sudo_rules_that_ended_or_cannot_be_read_do_nothing() {
+        let judge = |rules: &[sudo::Rule]| judge_sudo_no_effect(check("sudo_no_effect"), rules);
+        let fine = sudo_rule("fine", &["ann"], &["ALL"]);
+        let mut unknown = fine.clone();
+        unknown.readable = None;
+        let mut off = sudo_rule("off", &[], &["ALL"]);
+        off.state = sudo::State::TurnedOff;
+        assert_eq!(judge(&[fine.clone(), unknown, off]).status, PASS, "turned off on purpose, or not known, is no finding");
+
+        let mut both = sudo_rule("old", &["ann"], &["ALL"]);
+        both.state = sudo::State::Ended;
+        both.not_after = Some("2026-12-10 00:00 UTC".into());
+        both.readable = Some(false);
+        let c = judge(&[fine, both]);
+        assert_eq!((c.status, c.summary.as_str()), (WARN, "1 sudo rule has no effect"));
+        assert_eq!(c.detail, ["old: servers cannot read it", "old: ended on 2026-12-10 00:00 UTC"]);
+    }
+
+    #[test]
+    fn only_names_the_directory_can_answer_for_are_looked_up() {
+        let mut ended = sudo_rule("old", &["eve"], &["ALL"]);
+        ended.state = sudo::State::Ended;
+        let rules = [sudo_rule("a", &["ALL", "#1000", "%#100", "+admins", "!Bob", "%:Ops"], &["ALL"]), sudo_rule("b", &["bob@lab.test", "%ops"], &["ALL"]), ended];
+        assert_eq!(sudo::names_in(&rules), ["%ops", "bob"]);
     }
 
     #[test]

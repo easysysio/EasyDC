@@ -140,6 +140,16 @@ With sudo's schema in the domain, the **Sudo rules** page in EasyDC keeps the ru
 gives them to `sudo` on each server. Rules work for users who sign in by password or by key.
 These steps were tested on Ubuntu 24.04 with Samba 4.19.
 
+!!! warning "Ubuntu 25.10 and later, 26.04 included"
+    These releases use `sudo-rs` by default, which
+    [does not read rules from SSSD](https://bugs.launchpad.net/bugs/2130433), so no rule from the
+    directory applies. The classic sudo is still installed. Switch the server to it first (not yet
+    tested with EasyDC):
+
+    ```bash
+    sudo update-alternatives --set sudo /usr/bin/sudo.ws
+    ```
+
 1. Install SSSD's sudo module. Without it, sudo prints "unable to load libsss_sudo.so", even when
    `nsswitch.conf` already names `sss`:
 
@@ -167,7 +177,9 @@ These steps were tested on Ubuntu 24.04 with Samba 4.19.
     sudo -l
     ```
 
-Rules in `/etc/sudoers` still work; `files` comes first.
+Rules in `/etc/sudoers` still work, next to those from the directory. Keep that file, and one
+local account that may use sudo: it is the way in if SSSD stops working, and it holds settings
+such as `secure_path`.
 
 **How long a change takes.** SSSD reads the rules that changed every 15 minutes, and every rule
 every 6 hours. Run `sudo sss_cache -R` to make it read them now.
@@ -196,7 +208,7 @@ sudo rules from the directory.
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
 | `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
 | `unable to load /usr/lib/…/libsss_sudo.so` | `libsss-sudo` is not installed. Install it, then restart SSSD |
-| `sudo -l` lists no rule from the directory | Run `sudo sss_cache -R` and try again. If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
+| `sudo -l` lists no rule from the directory | On Ubuntu 25.10 or later, check that `sudo --version` is not `sudo-rs`, as above. Then run `sudo sss_cache -R` and try again. If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
 | A rule for one server does not apply on it | sudo compares the server's short name. Pick the computer on the page, which writes both names, or add the short name |
 | A deleted rule still works | SSSD has not read every rule again yet. Run `sudo sss_cache -R` |
 

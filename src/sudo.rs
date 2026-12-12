@@ -749,7 +749,7 @@ fn reach(rule: &Rule, via: String) -> Reach {
 /// A `sudoUser` or `sudoHost` value as SSSD compares it: whether it is left
 /// out with `!`, and the name in lower case, without a `DOMAIN\\` in front or
 /// an `@realm` behind. `%:group` is a group, as `%group` is.
-fn normal(value: &str) -> (bool, String) {
+pub fn normal(value: &str) -> (bool, String) {
     let (negated, v) = match value.trim().strip_prefix('!') {
         Some(v) => (true, v.trim()),
         None => (false, value.trim()),
@@ -940,13 +940,30 @@ pub struct Named {
     pub found: bool,
     /// For a group: Domain Users, Domain Computers, or this many members or more.
     pub big: bool,
+    /// For a user: the account is disabled.
+    pub disabled: bool,
+}
+
+/// The users and groups that rules name, each once, as [`look_up`] takes them:
+/// those left out with `!` too. A rule that has ended names no one who
+/// matters, and an ID or a netgroup is not a name the directory can answer for.
+pub fn names_in(rules: &[Rule]) -> Vec<String> {
+    let mut names: Vec<String> = rules
+        .iter()
+        .filter(|r| r.state != State::Ended)
+        .flat_map(|r| r.users.iter().map(|u| normal(u).1))
+        .filter(|n| n != "ALL" && !n.is_empty() && !n.starts_with(['#', '+']) && !n.starts_with("%#"))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub async fn look_up(conn: &mut ldap3::Ldap, base_dn: &str, values: &[String]) -> LdapResult<Vec<Named>> {
     let mut out = Vec::new();
     for value in values {
         if value == "ALL" {
-            out.push(Named { value: value.clone(), found: true, big: true });
+            out.push(Named { value: value.clone(), found: true, big: true, disabled: false });
             continue;
         }
         let (name, group) = match value.strip_prefix('%') {
@@ -958,12 +975,13 @@ pub async fn look_up(conn: &mut ldap3::Ldap, base_dn: &str, values: &[String]) -
         } else {
             format!("(&(objectClass=user)(!(objectClass=computer))(sAMAccountName={}))", ldap_escape(name))
         };
-        let found = search(conn, base_dn, Scope::Subtree, &filter, vec!["objectSid", "member"]).await?;
+        let found = search(conn, base_dn, Scope::Subtree, &filter, vec!["objectSid", "member", "userAccountControl"]).await?;
         let big = found.first().is_some_and(|e| {
             let rid = ldap::object_sid(e).and_then(|s| s.rsplit('-').next().map(str::to_string)).unwrap_or_default();
             group && (rid == "513" || rid == "515" || attrs_ci(e, "member").len() >= BIG_GROUP)
         });
-        out.push(Named { value: value.clone(), found: !found.is_empty(), big });
+        let disabled = !group && found.first().is_some_and(|e| attr_ci(e, "userAccountControl").parse::<i64>().is_ok_and(|u| u & 2 != 0));
+        out.push(Named { value: value.clone(), found: !found.is_empty(), big, disabled });
     }
     Ok(out)
 }
@@ -1258,7 +1276,7 @@ mod tests {
     }
 
     fn named(value: &str, found: bool, big: bool) -> Named {
-        Named { value: value.into(), found, big }
+        Named { value: value.into(), found, big, disabled: false }
     }
 
     #[test]
