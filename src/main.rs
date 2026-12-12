@@ -256,6 +256,7 @@ async fn main() {
         .route("/servers/:id/sudo/delete", post(handlers::sudo::delete))
         .route("/servers/:id/sudo/grant-read", post(handlers::sudo::grant_read))
         .route("/servers/:id/sudo/schema/:file", get(handlers::sudo::schema_ldif))
+        .route("/servers/:id/sudo/reach", get(handlers::sudo::reach))
         .route("/servers/:id/spns/add", post(handlers::spns::add))
         .route("/servers/:id/spns/remove", post(handlers::spns::remove))
         .route("/servers/:id/delegation", get(handlers::delegation::page))

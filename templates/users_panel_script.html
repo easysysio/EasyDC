@@ -312,4 +312,21 @@
     });
     q('.js-ssh-tab').addEventListener('show.bs.tab', load);
 })();
+
+// The panel's Sudo tab: the rules that reach the user, read when it is opened.
+(function () {
+    const modal = userPanel;
+    const tab = modal.querySelector('.js-sudo-tab');
+    const section = modal.querySelector('#editSudo .js-sudo-reach');
+    let user = null;
+    function load() {
+        const url = userActions.dataset.base.replace(/users\/$/, '') + 'sudo/reach?user=' + encodeURIComponent(user);
+        EasySudo.load(section, url, { none: 'No sudo rule reaches this user.' });
+    }
+    modal.addEventListener('easydc:open', function (event) {
+        user = event.detail.dataset.user;
+        if (tab.classList.contains('active')) load();
+    });
+    tab.addEventListener('show.bs.tab', load);
+})();
 </script>

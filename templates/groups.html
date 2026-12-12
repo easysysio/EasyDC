@@ -212,6 +212,7 @@
                     </div>
                 </div>
             </div>
+            {% set hidden_until_ready = true %}{% include "sudo_reach.html" %}
             <div class="panel-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Cancel</button>
                 <button type="submit" class="btn btn-primary">Save Changes</button>
@@ -250,6 +251,8 @@
             form.elements.scope.value = data.scope;
             form.elements.kind.value = data.kind;
         }
+        EasySudo.load(panel.querySelector('.js-sudo-reach'), '/servers/{{ server.id }}/sudo/reach?group=' + encodeURIComponent(data.group),
+            { none: 'No sudo rule names this group, or a group it is in.', hideUnready: true });
     } });
 })();
 </script>

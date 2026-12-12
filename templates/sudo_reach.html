@@ -1,0 +1,10 @@
+{# The sudo rules that reach a user, group or computer, filled by EasySudo.load. #}
+<div class="panel-section js-sudo-reach{% if hidden_until_ready %} d-none{% endif %}">
+    <div class="d-flex align-items-baseline mb-2">
+        <h3 class="h6 mb-0">Sudo rules</h3>
+        <a class="small ms-auto js-sudo-page" href="/servers/{{ server.id }}/sudo">All rules</a>
+    </div>
+    <div class="small text-muted js-sudo-loading d-none">Reading the rules…</div>
+    <ul class="list-group mb-2 js-sudo-list"></ul>
+    <div class="js-sudo-notes"></div>
+</div>

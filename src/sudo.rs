@@ -720,6 +720,219 @@ pub async fn resolve_hosts(conn: &mut ldap3::Ldap, base_dn: &str, hosts: &[Strin
     Ok((out, unknown))
 }
 
+/// A rule as one user, group or computer sees it, and why it reaches them.
+#[derive(Debug, Clone, Serialize)]
+pub struct Reach {
+    pub name: String,
+    pub via: String,
+    pub hosts: Vec<String>,
+    pub commands: Vec<String>,
+    pub run_as: Vec<String>,
+    pub no_password: bool,
+    pub state: State,
+    pub readable: Option<bool>,
+}
+
+fn reach(rule: &Rule, via: String) -> Reach {
+    Reach {
+        name: rule.name.clone(),
+        via,
+        hosts: rule.hosts.clone(),
+        commands: rule.commands.clone(),
+        run_as: rule.run_as_users.clone(),
+        no_password: rule.no_password,
+        state: rule.state,
+        readable: rule.readable,
+    }
+}
+
+/// A `sudoUser` or `sudoHost` value as SSSD compares it: whether it is left
+/// out with `!`, and the name in lower case, without a `DOMAIN\\` in front or
+/// an `@realm` behind. `%:group` is a group, as `%group` is.
+fn normal(value: &str) -> (bool, String) {
+    let (negated, v) = match value.trim().strip_prefix('!') {
+        Some(v) => (true, v.trim()),
+        None => (false, value.trim()),
+    };
+    if v == "ALL" {
+        return (negated, "ALL".to_string());
+    }
+    let (group, name) = match v.strip_prefix("%:").or_else(|| v.strip_prefix('%')) {
+        Some(g) => (true, g),
+        None => (false, v),
+    };
+    let name = name.rsplit('\\').next().unwrap_or(name);
+    let name = name.split('@').next().unwrap_or(name).to_lowercase();
+    (negated, if group { format!("%{name}") } else { name })
+}
+
+/// Why a rule reaches a user, from its `sudoUser` values: None when it does
+/// not, or when it leaves them out with `!`. `groups` are the user's groups,
+/// nested ones and the primary group included, in lower case.
+pub fn user_via(users: &[String], user: &str, groups: &[String]) -> Option<String> {
+    let user = user.to_lowercase();
+    let (mut direct, mut all, mut through) = (false, false, Vec::new());
+    for value in users {
+        let (negated, n) = normal(value);
+        let hit = n == "ALL" || n == user || n.strip_prefix('%').is_some_and(|g| groups.iter().any(|x| x == g));
+        if negated && hit {
+            return None;
+        }
+        if negated {
+            continue;
+        }
+        if n == "ALL" {
+            all = true;
+        } else if n == user {
+            direct = true;
+        } else if hit {
+            through.push(n);
+        }
+    }
+    if direct {
+        Some("Names them".to_string())
+    } else if !through.is_empty() {
+        Some(format!("Through {}", through.join(", ")))
+    } else if all {
+        Some("Everyone (ALL)".to_string())
+    } else {
+        None
+    }
+}
+
+/// Why a rule reaches a group's members: it names the group, or a group it is
+/// in. `parents` are those groups, in lower case. A rule for ALL is left out:
+/// it is not about the group.
+pub fn group_via(users: &[String], group: &str, parents: &[String]) -> Option<String> {
+    let group = group.to_lowercase();
+    let (mut direct, mut through) = (false, Vec::new());
+    for value in users {
+        let (negated, n) = normal(value);
+        let Some(g) = n.strip_prefix('%') else { continue };
+        let hit = g == group || parents.iter().any(|p| p == g);
+        if negated && hit {
+            return None;
+        }
+        if negated || !hit {
+            continue;
+        }
+        if g == group {
+            direct = true;
+        } else {
+            through.push(n.clone());
+        }
+    }
+    if direct {
+        Some("Names this group".to_string())
+    } else if !through.is_empty() {
+        Some(format!("Through {}, which this group is in", through.join(", ")))
+    } else {
+        None
+    }
+}
+
+/// Why a rule applies on a computer, from its `sudoHost` values. `names` are
+/// the computer's short and DNS names, in lower case. Addresses and
+/// netgroups are not matched: say so where they are.
+pub fn host_via(hosts: &[String], names: &[String]) -> Option<String> {
+    let (mut direct, mut all) = (false, false);
+    for value in hosts {
+        let (negated, n) = normal(value);
+        let hit = n == "ALL" || names.contains(&n);
+        if negated && hit {
+            return None;
+        }
+        if negated {
+            continue;
+        }
+        if n == "ALL" {
+            all = true;
+        } else if hit {
+            direct = true;
+        }
+    }
+    if direct {
+        Some("Names this computer".to_string())
+    } else if all {
+        Some("Every host (ALL)".to_string())
+    } else {
+        None
+    }
+}
+
+/// Whether a rule has a host sudo matches in a way EasyDC does not follow:
+/// an address, a network or a netgroup.
+fn odd_host(hosts: &[String]) -> bool {
+    hosts.iter().any(|h| {
+        let h = h.trim_start_matches('!');
+        h.starts_with('+') || is_address(h)
+    })
+}
+
+/// The rules that reach someone, something, and what EasyDC could not follow.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Reaching {
+    pub rules: Vec<Reach>,
+    /// For a user: whether the account is disabled, which SSSD sees late.
+    pub disabled: bool,
+    /// For a computer: rules with an address, network or netgroup, not matched.
+    pub not_matched: usize,
+}
+
+/// The groups a member is in, at any depth, by `sAMAccountName` in lower case.
+async fn groups_of(conn: &mut ldap3::Ldap, base_dn: &str, dn: &str) -> LdapResult<Vec<String>> {
+    let filter = format!("(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={}))", ldap_escape(dn));
+    let found = search(conn, base_dn, Scope::Subtree, &filter, vec!["sAMAccountName"]).await?;
+    Ok(found.iter().map(|e| attr_ci(e, "sAMAccountName").to_lowercase()).collect())
+}
+
+pub async fn reaching_user(conn: &mut ldap3::Ldap, base_dn: &str, username: &str, now: i64) -> LdapResult<Reaching> {
+    let filter = format!("(&(objectClass=user)(!(objectClass=computer))(sAMAccountName={}))", ldap_escape(username));
+    let found = search(conn, base_dn, Scope::Subtree, &filter, vec!["sAMAccountName", "primaryGroupID", "userAccountControl"]).await?;
+    let user = found.first().ok_or_else(|| format!("There is no user named {username}."))?;
+    let mut groups = groups_of(conn, base_dn, &user.dn).await?;
+    // The primary group, Domain Users for most, is not in `member`, but SSSD
+    // counts it, and the groups it is in.
+    let base = read_one(conn, base_dn, vec!["objectSid"]).await?;
+    if let Some(domain) = ldap::object_sid(&base) {
+        let sid = format!("{domain}-{}", attr_ci(user, "primaryGroupID"));
+        let primary = search(conn, base_dn, Scope::Subtree, &format!("(&(objectClass=group)(objectSid={sid}))"), vec!["sAMAccountName"]).await?;
+        if let Some(p) = primary.first() {
+            groups.push(attr_ci(p, "sAMAccountName").to_lowercase());
+            groups.extend(groups_of(conn, base_dn, &p.dn).await?);
+        }
+    }
+    let name = attr_ci(user, "sAMAccountName");
+    let rules = list(conn, base_dn, now).await?;
+    Ok(Reaching {
+        rules: rules.iter().filter_map(|r| user_via(&r.users, &name, &groups).map(|v| reach(r, v))).collect(),
+        disabled: attr_ci(user, "userAccountControl").parse::<u32>().is_ok_and(|u| u & 2 != 0),
+        not_matched: 0,
+    })
+}
+
+pub async fn reaching_group(conn: &mut ldap3::Ldap, base_dn: &str, group: &str, now: i64) -> LdapResult<Reaching> {
+    let filter = format!("(&(objectClass=group)(sAMAccountName={}))", ldap_escape(group));
+    let found = search(conn, base_dn, Scope::Subtree, &filter, vec!["sAMAccountName"]).await?;
+    let g = found.first().ok_or_else(|| format!("There is no group named {group}."))?;
+    let parents = groups_of(conn, base_dn, &g.dn).await?;
+    let name = attr_ci(g, "sAMAccountName");
+    let rules = list(conn, base_dn, now).await?;
+    Ok(Reaching {
+        rules: rules.iter().filter_map(|r| group_via(&r.users, &name, &parents).map(|v| reach(r, v))).collect(),
+        ..Default::default()
+    })
+}
+
+pub async fn reaching_computer(conn: &mut ldap3::Ldap, base_dn: &str, computer_name: &str, now: i64) -> LdapResult<Reaching> {
+    let wanted = computer_name.trim_end_matches('$').to_lowercase();
+    let names = computer(conn, base_dn, &wanted).await?.ok_or_else(|| format!("There is no computer named {computer_name}."))?;
+    let rules = list(conn, base_dn, now).await?;
+    let matched: Vec<Reach> = rules.iter().filter_map(|r| host_via(&r.hosts, &names).map(|v| reach(r, v))).collect();
+    let not_matched = rules.iter().filter(|r| odd_host(&r.hosts) && host_via(&r.hosts, &names).is_none()).count();
+    Ok(Reaching { rules: matched, disabled: false, not_matched })
+}
+
 /// What the directory knows of a user or group a rule names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Named {
@@ -1154,5 +1367,48 @@ mod tests {
         assert_eq!((ended.state, ended.not_after.as_deref(), ended.not_after_input.as_str()), (State::Ended, Some("2026-12-10 00:00 UTC"), "2026-12-10T00:00"));
         let later = read_rule(&entry(&[("sudoUser", &["ann"]), ("sudoNotBefore", &["20270101000000Z"])], "CN=x,OU=SUDOers,DC=lab,DC=test"), base, None, now);
         assert_eq!(later.state, State::NotYet);
+    }
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_user_is_reached_directly_through_groups_or_by_all() {
+        let groups = v(&["linux admins", "domain users"]);
+        assert_eq!(user_via(&v(&["alice"]), "Alice", &groups).as_deref(), Some("Names them"));
+        assert_eq!(user_via(&v(&["%Linux Admins"]), "alice", &groups).as_deref(), Some("Through %linux admins"));
+        assert_eq!(user_via(&v(&["ALL"]), "alice", &groups).as_deref(), Some("Everyone (ALL)"));
+        assert_eq!(user_via(&v(&["bob", "%web"]), "alice", &groups), None);
+        // The forms sudo takes besides EasyDC's own.
+        assert_eq!(user_via(&v(&["LAB\\alice"]), "alice", &groups).as_deref(), Some("Names them"));
+        assert_eq!(user_via(&v(&["alice@lab.test"]), "alice", &groups).as_deref(), Some("Names them"));
+        assert_eq!(user_via(&v(&["%:Domain Users"]), "alice", &groups).as_deref(), Some("Through %domain users"));
+        // Left out with !, whatever else names them.
+        assert_eq!(user_via(&v(&["%linux admins", "!alice"]), "alice", &groups), None);
+        assert_eq!(user_via(&v(&["ALL", "!%domain users"]), "alice", &groups), None);
+        assert_eq!(user_via(&v(&["ALL", "!bob"]), "alice", &groups).as_deref(), Some("Everyone (ALL)"));
+        // A turned-off rule names no one.
+        assert_eq!(user_via(&[], "alice", &groups), None);
+    }
+
+    #[test]
+    fn a_group_is_reached_by_name_or_through_a_group_it_is_in() {
+        let parents = v(&["all admins"]);
+        assert_eq!(group_via(&v(&["%Linux Admins"]), "linux admins", &parents).as_deref(), Some("Names this group"));
+        assert_eq!(group_via(&v(&["%all admins"]), "linux admins", &parents).as_deref(), Some("Through %all admins, which this group is in"));
+        assert_eq!(group_via(&v(&["ALL", "alice"]), "linux admins", &parents), None, "ALL and users are not about the group");
+        assert_eq!(group_via(&v(&["%all admins", "!%linux admins"]), "linux admins", &parents), None);
+    }
+
+    #[test]
+    fn a_computer_is_reached_by_either_name_or_all() {
+        let names = v(&["web1", "web1.lab.test"]);
+        assert_eq!(host_via(&v(&["web1"]), &names).as_deref(), Some("Names this computer"));
+        assert_eq!(host_via(&v(&["WEB1.lab.test"]), &names).as_deref(), Some("Names this computer"));
+        assert_eq!(host_via(&v(&["ALL"]), &names).as_deref(), Some("Every host (ALL)"));
+        assert_eq!(host_via(&v(&["ALL", "!web1"]), &names), None);
+        assert_eq!(host_via(&v(&["web2", "10.0.0.0/8"]), &names), None);
+        assert!(odd_host(&v(&["10.0.0.0/8"])) && odd_host(&v(&["+webservers"])) && !odd_host(&v(&["web2", "ALL"])));
     }
 }

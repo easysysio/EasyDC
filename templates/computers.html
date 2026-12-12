@@ -134,6 +134,7 @@
             <dt>OU</dt><dd class="js-location"></dd>
             <dt>Account</dt><dd class="js-account"></dd>
         </dl>
+        {% set hidden_until_ready = true %}{% include "sudo_reach.html" %}
     </div>
 </div>
 
@@ -185,6 +186,8 @@ const computerDetails = EasyPanel({ table: 'computers', panel: 'computerPanel', 
     p.querySelector('.js-version').textContent = data.version || '—';
     p.querySelector('.js-location').textContent = data.location || '—';
     p.querySelector('.js-account').textContent = data.computer;
+    EasySudo.load(p.querySelector('.js-sudo-reach'), '/servers/{{ server.id }}/sudo/reach?computer=' + encodeURIComponent(data.computer),
+        { none: 'No sudo rule applies on this computer.', hideUnready: true });
     p.querySelector('.js-panel-actions').classList.toggle('d-none', dc);
     p.querySelector('.js-panel-dc').classList.toggle('d-none', !dc);
     if (dc) return;

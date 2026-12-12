@@ -674,6 +674,13 @@ within 15 minutes, and the audit log keeps who they were. Delete the rule after 
 delete dialog says when that time has passed. To make a server see any change at once, run
 `sss_cache -R` on it.
 
+**Where else rules show.** A user's panel has a **Sudo** tab with the rules that reach them,
+and how: naming them, through a group (nested groups and the primary group, such as Domain
+Users, count), or ALL. A group's panel lists the rules that name it or a group it is in, and a
+computer's panel the rules that name it or ALL. Rules that name hosts by address, network or
+netgroup are not matched to a computer; the panel says how many there are. When a disabled user
+still has rules, the tab says how long servers may let them use them.
+
 **What else to know**
 
 - **Disabling a user, or taking them out of a group, is slow to stop their sudo rules.** SSSD

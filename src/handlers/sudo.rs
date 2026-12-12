@@ -564,3 +564,40 @@ mod tests {
         assert!(done_message(&rules, &done("whatever", "web")).is_none());
     }
 }
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ReachQuery {
+    user: Option<String>,
+    group: Option<String>,
+    computer: Option<String>,
+}
+
+/// For a user's, group's or computer's panel: the rules that reach it, and
+/// why. Anyone may read them, as they may read the rules on the page.
+pub async fn reach(State(state): State<AppState>, Path(id): Path<i64>, Query(q): Query<ReachQuery>) -> Response {
+    let answer = |v: serde_json::Value| axum::Json(v).into_response();
+    let Some(server) = get_server(&state, id).await else {
+        return answer(serde_json::json!({ "error": "This server is no longer in EasyDC" }));
+    };
+    let found: Result<serde_json::Value, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        let schema_dn = Partitions::read(&mut conn, &base_dn).await.schema;
+        if !sudo::schema(&mut conn, &schema_dn).await?.ready() {
+            return Ok(serde_json::json!({ "ready": false }));
+        }
+        let now = now_unix();
+        let reaching = match (q.user, q.group, q.computer) {
+            (Some(u), None, None) => sudo::reaching_user(&mut conn, &base_dn, &u, now).await?,
+            (None, Some(g), None) => sudo::reaching_group(&mut conn, &base_dn, &g, now).await?,
+            (None, None, Some(c)) => sudo::reaching_computer(&mut conn, &base_dn, &c, now).await?,
+            _ => return Err("Ask for one user, group or computer.".to_string()),
+        };
+        Ok(serde_json::json!({ "ready": true, "page": format!("/servers/{id}/sudo"), "reaching": reaching }))
+    }
+    .await;
+    match found {
+        Ok(v) => answer(v),
+        Err(e) => answer(serde_json::json!({ "error": e })),
+    }
+}

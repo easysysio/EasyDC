@@ -358,6 +358,90 @@
         return { allowed: allowed, notice: notice };
     })();
 
+    // The sudo rules that reach a user, group or computer, in its panel
+    // (templates/sudo_reach.html). o: none (the line when no rule does), and
+    // hideUnready (hide the section when the domain has no sudo schema).
+    window.EasySudo = (function () {
+        const STATES = { turned_off: ['Turned off', 'bg-secondary'], ended: ['Ended', 'bg-secondary'], not_yet: ['Not yet', 'bg-info text-dark'] };
+        function badge(text, cls, title) {
+            const b = document.createElement('span');
+            b.className = 'badge ms-1 ' + cls;
+            b.textContent = text;
+            if (title) b.title = title;
+            return b;
+        }
+        function line(label, values) {
+            const d = document.createElement('div');
+            d.className = 'small text-muted text-break';
+            d.textContent = label + values.join(', ');
+            return d;
+        }
+        function row(r) {
+            const li = document.createElement('li');
+            li.className = 'list-group-item';
+            const head = document.createElement('div');
+            head.className = 'fw-medium name-break';
+            head.textContent = r.name;
+            if (STATES[r.state]) head.append(badge(STATES[r.state][0], STATES[r.state][1]));
+            if (r.no_password) head.append(badge('No password', 'bg-warning text-dark'));
+            if (r.readable === false) head.append(badge('Not readable', 'bg-danger', 'The domain\'s computers may not read this rule, so no server uses it.'));
+            const via = document.createElement('div');
+            via.className = 'small';
+            via.textContent = r.via;
+            li.append(head, via, line('On: ', r.hosts), line('Runs: ', r.commands), line('As: ', r.run_as.length ? r.run_as : ['root']));
+            return li;
+        }
+        function note(box, text, cls) {
+            const d = document.createElement('div');
+            d.className = 'small mb-1 ' + (cls || 'text-muted');
+            d.textContent = text;
+            box.append(d);
+        }
+        async function load(section, url, o) {
+            const ask = String(Number(section.dataset.ask || 0) + 1);
+            section.dataset.ask = ask;
+            const list = section.querySelector('.js-sudo-list');
+            const notes = section.querySelector('.js-sudo-notes');
+            const loading = section.querySelector('.js-sudo-loading');
+            list.replaceChildren();
+            notes.replaceChildren();
+            loading.classList.remove('d-none');
+            let a;
+            try {
+                a = await (await fetch(url, { headers: { Accept: 'application/json' } })).json();
+            } catch (e) {
+                a = { error: 'EasyDC did not answer as expected.' };
+            }
+            // Another row was opened meanwhile: its answer is the one to show.
+            if (section.dataset.ask !== ask) return;
+            loading.classList.add('d-none');
+            if (a.error) {
+                section.classList.remove('d-none');
+                return note(notes, a.error, 'text-danger-emphasis');
+            }
+            if (!a.ready) {
+                section.classList.toggle('d-none', !!o.hideUnready);
+                return note(notes, 'This domain has no sudo rules: its schema does not have them yet. The Sudo rules page says how to add it.');
+            }
+            section.classList.remove('d-none');
+            const r = a.reaching;
+            if (!r.rules.length) {
+                const li = document.createElement('li');
+                li.className = 'list-group-item text-muted small';
+                li.textContent = o.none;
+                list.append(li);
+            }
+            r.rules.forEach(x => list.append(row(x)));
+            if (r.disabled && r.rules.some(x => x.state === 'active')) {
+                note(notes, 'This account is disabled, but servers may let it use these rules for up to 90 minutes, from SSSD\'s copy of the user. Run sss_cache -u on them to stop it now.', 'text-warning-emphasis');
+            }
+            if (r.not_matched) {
+                note(notes, r.not_matched + (r.not_matched === 1 ? ' rule names' : ' rules name') + ' hosts by address, network or netgroup, which EasyDC does not match to this computer.');
+            }
+        }
+        return { load: load };
+    })();
+
     // One details panel for a whole list, beside it: a click on a row opens it,
     // a click on another row switches it, and a change brings you back to the
     // same row. o: table (its EasyTable name), panel (the .offcanvas id), key

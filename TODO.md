@@ -417,8 +417,10 @@ SSSD as in `docs/linux-login.md`). The schema files are `src/sudo-attributes.ldi
 access, the Sudo rules page with add, edit, turn off and delete, the warnings, the audit log, the
 docs, and a DC test that CI runs against Samba 4.19, 4.22 and 4.23 with the schema added. Tested
 on LAB through the page: a rule for `testclient` written by both names, the warnings, and the
-audit log. **Still to do:** the panels and health checks below, and testing a group name with
-capitals and spaces (`%Domain Admins`) on a client.
+audit log. The user, group and computer panels show the rules that reach them (tested on LAB:
+directly, nested through Administrators, and through the primary group, Domain Users). **Still
+to do:** the health checks below, and testing a group name with capitals and spaces
+(`%Domain Admins`) on a client.
 
 What this changes in the plan:
 

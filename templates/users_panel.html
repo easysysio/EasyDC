@@ -37,6 +37,10 @@
                     <button type="button" class="nav-link js-ssh-tab" data-bs-toggle="tab"
                         data-bs-target="#editSshKeys" role="tab" aria-controls="editSshKeys">SSH keys</button>
                 </li>
+                <li class="nav-item" role="presentation">
+                    <button type="button" class="nav-link js-sudo-tab" data-bs-toggle="tab"
+                        data-bs-target="#editSudo" role="tab" aria-controls="editSudo">Sudo</button>
+                </li>
             </ul>
             <div class="tab-content panel-body">
             <div class="tab-pane fade show active" id="editDetails" role="tabpanel">
@@ -195,6 +199,12 @@
                         </div>
                     </div>
                 </div>
+                <div class="panel-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
+                </div>
+            </div>
+            <div class="tab-pane fade" id="editSudo" role="tabpanel">
+                {% set hidden_until_ready = false %}{% include "sudo_reach.html" %}
                 <div class="panel-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
                 </div>
