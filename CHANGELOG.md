@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.9.1] - 2026-12-12
 
 ### Fixed
 - On the Sudo rules page, **Save anyway** asked again and again when a rule had two warnings or more, and never saved it. A browser sends the line breaks between the warnings back as CRLF, so they never matched the ones on the page. A rule with one warning saved as it should.
