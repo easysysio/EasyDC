@@ -671,8 +671,9 @@ The form then shows the rule as it will be written. **Save anyway** writes it.
 does not see a deleted one until it reads every rule again, up to 6 hours later. So a deleted rule
 keeps working on servers that have it. **Turn off** takes everyone off the rule, which servers see
 within 15 minutes, and the audit log keeps who they were. Delete the rule after 6 hours; the
-delete dialog says when that time has passed. To make a server see any change at once, run
-`sss_cache -R` on it.
+delete dialog says when that time has passed. To make a server see any change now, restart SSSD on
+it; to drop a rule you turned off or deleted, `sss_cache -R` is enough. See
+[Signing in to Linux](linux-login.md#sudo-rules-from-the-directory).
 
 **Where else rules show.** A user's panel has a **Sudo** tab with the rules that reach them,
 and how: naming them, through a group (nested groups and the primary group, such as Domain

@@ -182,7 +182,16 @@ local account that may use sudo: it is the way in if SSSD stops working, and it 
 such as `secure_path`.
 
 **How long a change takes.** SSSD reads the rules that changed every 15 minutes, and every rule
-every 6 hours. Run `sudo sss_cache -R` to make it read them now.
+every 6 hours. To make a server see every change now, restart SSSD. It reads all the rules again
+about 10 seconds later:
+
+```bash
+sudo systemctl restart sssd
+```
+
+`sudo sss_cache -R` does less: SSSD reads again only the rules it already has for a user. That is
+enough to drop a rule you turned off or deleted, but it does not fetch a new rule, or one you just
+added the user to. `sss_cache -E`, despite its name, leaves sudo rules out.
 
 | In EasyDC | On the server |
 |---|---|
@@ -208,7 +217,7 @@ sudo rules from the directory.
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
 | `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
 | `unable to load /usr/lib/…/libsss_sudo.so` | `libsss-sudo` is not installed. Install it, then restart SSSD |
-| `sudo -l` lists no rule from the directory | On Ubuntu 25.10 or later, check that `sudo --version` is not `sudo-rs`, as above. Then run `sudo sss_cache -R` and try again. If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
+| `sudo -l` lists no rule from the directory | On Ubuntu 25.10 or later, check that `sudo --version` is not `sudo-rs`, as above. Then run `sudo systemctl restart sssd`, wait 20 seconds and try again (`sss_cache -R` does not fetch a new rule). If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
 | A rule for one server does not apply on it | sudo compares the server's short name. Pick the computer on the page, which writes both names, or add the short name |
 | A deleted rule still works | SSSD has not read every rule again yet. Run `sudo sss_cache -R` |
 

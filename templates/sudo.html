@@ -131,7 +131,8 @@ systemctl start samba-ad-dc</code></pre>
             <li>A new or changed rule: within about 15 minutes, SSSD's smart refresh.</li>
             <li>A deleted rule: up to {{ full_refresh_hours }} hours, SSSD's full refresh, because the smart refresh does not see deletions. <strong>Turn a rule off</strong> first to stop it within 15 minutes, then delete it.</li>
             <li>A disabled user, or one taken out of a group: up to 90 minutes, while SSSD keeps its copy of the user, even for a rule without a password.</li>
-            <li>On a server, <code>sss_cache -R</code> makes it read the rules again now, and <code>sss_cache -u &lt;user&gt;</code> the user. Both are safe while every DC is down: SSSD keeps what it has.</li>
+            <li>To have a server see any change now, run <code>systemctl restart sssd</code> on it: it reads every rule again after about 10 seconds.</li>
+            <li><code>sss_cache -R</code> is enough to drop a rule that was turned off or deleted. It does not fetch a new one: SSSD only reads again the rules it already has. <code>sss_cache -u &lt;user&gt;</code> does the same for a user. Both are safe while every DC is down: SSSD keeps what it has.</li>
         </ul>
     </div>
 </div>

@@ -137,7 +137,9 @@ fn checked_view(dn: &str, c: &Checked, f: &SaveForm) -> FormView {
 /// Said only if it is true when the page loads.
 fn done_message(rules: &[Rule], d: &Done) -> Option<String> {
     let found = rules.iter().find(|r| r.name.eq_ignore_ascii_case(&d.rule));
-    let soon = "Servers see it within about 15 minutes, or at once after sss_cache -R on the server.";
+    // Not sss_cache -R: it only has SSSD read again the rules it already has
+    // for a user, so a new one, or a user just added to one, would not show.
+    let soon = "Servers see it within about 15 minutes. To have a server see it now, run systemctl restart sssd on it: it reads every rule again after about 10 seconds.";
     match (d.done.as_str(), found) {
         ("added", Some(r)) => Some(format!("The rule {} was added. {soon}", r.name)),
         ("saved", Some(r)) => Some(format!("The rule {} was saved. {soon}", r.name)),
@@ -555,7 +557,9 @@ mod tests {
     #[test]
     fn done_is_said_only_when_the_page_shows_it() {
         let rules = [rule("web", RuleState::Active), rule("old", RuleState::TurnedOff)];
-        assert!(done_message(&rules, &done("added", "web")).unwrap().contains("sss_cache -R"));
+        let added = done_message(&rules, &done("added", "web")).unwrap();
+        assert!(added.contains("systemctl restart sssd") && !added.contains("sss_cache -R"), "sss_cache -R does not fetch a new rule: {added}");
+        assert!(done_message(&rules, &done("turned_off", "old")).unwrap().contains("sss_cache -R"));
         assert!(done_message(&rules, &done("added", "gone")).is_none());
         assert!(done_message(&rules, &done("turned_off", "old")).unwrap().contains("Delete it after 6 hours"));
         assert!(done_message(&rules, &done("turned_off", "web")).is_none(), "it still names someone");

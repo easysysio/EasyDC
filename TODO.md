@@ -396,6 +396,13 @@ SSSD as in `docs/linux-login.md`). The schema files are `src/sudo-attributes.ldi
   **deleted rule kept working** for 20 minutes and more: the smart refresh asks for changed
   rules and does not see deletions, so it lasts until the full refresh, up to 6 hours.
   `sss_cache -R` on the client removed it at once.
+- **`sss_cache -R` does not fetch a new rule** (2026-12-12). It marks the cached rules as
+  expired, and SSSD reads again only those that match the user, so with none cached it asks for
+  nothing. `sss_cache -E` leaves sudo rules out altogether. `systemctl restart sssd` reads every
+  rule again after about 10 seconds, and the new rules were there.
+- **A group with a space and capitals works** (2026-12-12): `%domain admins`, as EasyDC writes
+  it, and `%Domain Admins`, as another tool might, were both listed for Administrator. The
+  client calls the group `domain admins`.
 - **A disabled account kept using a rule without a password** from its open session for
   about 21 minutes. SSSD's account check uses its cached copy of the user, up to
   `entry_cache_timeout` (90 minutes). Then sudo said "PAM account management error". To stop
@@ -420,8 +427,7 @@ on LAB through the page: a rule for `testclient` written by both names, the warn
 audit log. The user, group and computer panels show the rules that reach them (tested on LAB:
 directly, nested through Administrators, and through the primary group, Domain Users). The
 health checks below are built as two: who the rules name, and rules that do nothing. **Still to
-do:** testing a group name with capitals and spaces (`%Domain Admins`) on a client, and Ubuntu
-26.04 as a client: its default `sudo-rs` does not read rules from SSSD (Launchpad 2130433), so
+do:** Ubuntu 26.04 as a client: its default `sudo-rs` does not read rules from SSSD (Launchpad 2130433), so
 test switching to `/usr/bin/sudo.ws`, as the docs say to.
 
 What this changes in the plan:
