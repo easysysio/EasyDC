@@ -401,8 +401,8 @@ SSSD as in `docs/linux-login.md`). The schema files are `src/sudo-attributes.ldi
   nothing. `sss_cache -E` leaves sudo rules out altogether. `systemctl restart sssd` reads every
   rule again after about 10 seconds, and the new rules were there.
 - **A group with a space and capitals works** (2026-12-12): `%domain admins`, as EasyDC writes
-  it, and `%Domain Admins`, as another tool might, were both listed for Administrator. The
-  client calls the group `domain admins`.
+  it, and `%Domain Admins`, as another tool might, were both listed for Administrator, and
+  their commands ran as root. The client calls the group `domain admins`.
 - **A disabled account kept using a rule without a password** from its open session for
   about 21 minutes. SSSD's account check uses its cached copy of the user, up to
   `entry_cache_timeout` (90 minutes). Then sudo said "PAM account management error". To stop
