@@ -426,9 +426,12 @@ docs, and a DC test that CI runs against Samba 4.19, 4.22 and 4.23 with the sche
 on LAB through the page: a rule for `testclient` written by both names, the warnings, and the
 audit log. The user, group and computer panels show the rules that reach them (tested on LAB:
 directly, nested through Administrators, and through the primary group, Domain Users). The
-health checks below are built as two: who the rules name, and rules that do nothing. **Still to
-do:** Ubuntu 26.04 as a client: its default `sudo-rs` does not read rules from SSSD (Launchpad 2130433), so
-test switching to `/usr/bin/sudo.ws`, as the docs say to.
+health checks below are built as two: who the rules name, and rules that do nothing. **Ubuntu 26.04
+as a client, tested on 2026-12-12:** testclient upgraded from 24.04 to 26.04.1 ended up on
+`sudo-rs` 0.2.13 (alternatives in auto mode, priority 50 against 40 for `sudo.ws`). A rule from
+the directory that worked before the upgrade was then missing from `sudo -l` and refused. After
+`update-alternatives --set sudo /usr/bin/sudo.ws` (sudo 1.9.17p2) it applied again, and still did
+after a reboot. The docs say so.
 
 What this changes in the plan:
 

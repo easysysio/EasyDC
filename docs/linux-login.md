@@ -151,12 +151,21 @@ These steps were tested on Ubuntu 24.04 with Samba 4.19.
 !!! warning "Ubuntu 25.10 and later, 26.04 included"
     These releases use `sudo-rs` by default, which
     [does not read rules from SSSD](https://bugs.launchpad.net/bugs/2130433), so no rule from the
-    directory applies. The classic sudo is still installed. Switch the server to it first (not yet
-    tested with EasyDC):
+    directory applies: `sudo -l` lists none, and sudo refuses with *I'm sorry … I'm afraid I can't
+    do that*. An upgrade from 24.04 switches an existing server to `sudo-rs` too, without asking.
+    The classic sudo is still installed. Switch the server to it, right after the upgrade and
+    before you close the root session:
 
     ```bash
-    sudo update-alternatives --set sudo /usr/bin/sudo.ws
+    update-alternatives --set sudo /usr/bin/sudo.ws
     ```
+
+    Run it as root, or as a user with a local sudo rule: under `sudo-rs`, a rule from the
+    directory cannot give you the right to run it. `update-alternatives --query sudo` then shows
+    `Status: manual`, and updates leave the choice alone.
+
+    Tested on Ubuntu 26.04.1, upgraded from 24.04: under `sudo-rs` 0.2.13 a rule from the
+    directory was refused, and under sudo 1.9.17p2 it applied again and still did after a reboot.
 
 1. Install SSSD's sudo module. Without it, sudo prints "unable to load libsss_sudo.so", even when
    `nsswitch.conf` already names `sss`:
@@ -225,7 +234,7 @@ sudo rules from the directory.
 | `Permission denied (publickey)` | The key on the user is not the one the user offers. Compare the fingerprints |
 | `TSIG error with server` in the SSSD journal | SSSD could not update the server's DNS record. It does not stop logins. `dyndns_update = false` quiets it |
 | `unable to load /usr/lib/…/libsss_sudo.so` | `libsss-sudo` is not installed. Install it, then restart SSSD |
-| `sudo -l` lists no rule from the directory | On Ubuntu 25.10 or later, check that `sudo --version` is not `sudo-rs`, as above. Then run `sudo systemctl restart sssd`, wait 20 seconds and try again (`sss_cache -R` does not fetch a new rule). If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
+| `sudo -l` lists no rule from the directory, or sudo says *I'm afraid I can't do that* | On Ubuntu 25.10 or later, check that `sudo --version` is not `sudo-rs`, as above. Then run `sudo systemctl restart sssd`, wait 20 seconds and try again (`sss_cache -R` does not fetch a new rule). If it still finds none, check the rule on the **Sudo rules** page: one marked **Not readable** cannot be read by the server's computer account |
 | A rule for one server does not apply on it | sudo compares the server's short name. Pick the computer on the page, which writes both names, or add the short name |
 | A deleted rule still works | SSSD has not read every rule again yet. Run `sudo sss_cache -R` |
 
