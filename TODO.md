@@ -637,6 +637,13 @@ access is managed from either side.
   minute does not run the checks against the DCs each time. Use API tokens, as in "A write
   API" below, that can only read this. Hidden findings count as they do on the Health page.
   Never include secrets, and give the URL a version, such as `/api/v1/`.
+- **Best-effort online/offline for computers and servers.** Active Directory has no live
+  presence attribute, so EasyDC cannot read one; it would mean EasyDC itself probing each
+  host (ping, or a TCP connect to a port) when a page is opened or on a schedule. Treat it
+  as best-effort only: firewalls drop ICMP, an idle or off-site machine may not answer, and
+  probing many hosts is slow. The DC pages already do this for DCs over LDAPS/445; this would
+  extend it to member computers, beside the last-sign-in time EasyDC already shows, which
+  (from `lastLogonTimestamp`) is "seen lately", not "up now". Raised 2026-12-12.
 
 - **Also send the audit log to the system log** (the journal, or the container's output), never
   with secrets. Admins can forward it to another server, where someone who takes over EasyDC
