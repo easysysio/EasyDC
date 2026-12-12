@@ -470,6 +470,27 @@ What this changes in the plan:
 - **Samba's GPO sudo rules** are only shown: SYSVOL drift detection marks the GPOs that hold
   them. EasyDC does not edit them.
 
+## 0.9.x: SSSD on a DC
+
+**Seen on a real two-DC domain on 2026-12-12** (Samba 4.19.5, Ubuntu 24.04): the Linux guide
+was followed on both DCs. `realm join` gave the second DC's account a new password at once,
+kept only in `/etc/krb5.keytab`, and its `secrets.ldb` stayed at the old key version, 2
+against 3. Replication kept working on the tickets the DCs already had, then failed both
+ways with 1326. `showrepl` with no `-U` failed against the DC itself; with
+`--use-kerberos=off` it worked. The first DC had been joined in 2025-12 and kept working:
+its account is still at key version 2, so that join seemingly did not change its password,
+and SSSD never renewed it. Why the two joins differed is not known. Put right by one new password on the account on both DCs and in
+`secrets.ldb` with `secretsdb_self_join`, then a restart of Samba on the other DC, which held
+old tickets and failed with error 31 until then. Samba's join stores the realm in
+`secrets.ldb` in lower case.
+
+- **Explain error 1326 on the Replication page.** **Done.**
+- **Warn in the Linux guide that its steps are not for a DC.** **Done**, with how to confirm
+  and how the DC was put right, in `docs/managing.md`.
+- **Maybe:** a health check that reads, on each DC, the key version of its own account on
+  every DC, and warns when a DC changed its own password without the change reaching the
+  others. EasyDC cannot read `secrets.ldb`, so it cannot see the mismatch itself.
+
 ## 0.8.x: copy a user
 
 - **Create a user from an existing one**, such as a disabled template account. Copy its groups

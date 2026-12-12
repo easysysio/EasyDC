@@ -506,6 +506,146 @@ server's account and TLS setting. A DC it cannot reach is shown as such, with th
 and does not hold up the rest of the page. To force a sync, run
 `samba-tool drs replicate <to-DC> <from-DC> <partition DN>` on a DC.
 
+### Error 1326: a DC's sign-in is refused
+
+*The sign-in was refused (error 1326)*, on every partition from one partner, means one DC
+could not sign in to the other, or the other could not accept it. The usual cause is a DC whose
+machine password in the directory no longer matches the copy it keeps for itself, in
+`secrets.ldb`. `realm join`, `adcli` and SSSD do this when they are run on a DC: they give the
+computer account a new password and save it only for SSSD, in `/etc/krb5.keytab`. Samba keeps
+using the old one, and Kerberos to and from that DC stops once the tickets it already had run
+out, from minutes to hours later. A DC needs none of them; see the warning in
+[Signing in to Linux](linux-login.md).
+
+To confirm it, on the DC whose links fail:
+
+- `samba-tool drs showrepl --summary`, with no `-U`, signs in as the DC itself. It fails with
+  `NT_STATUS_LOGON_FAILURE`, even against the same DC. With `-U Administrator
+  --use-kerberos=off` it works, since NTLM does not use the DC's own copy.
+- The two key versions differ. `ldbsearch` is in the `ldb-tools` package:
+
+    ```bash
+    ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=DC2$)' msDS-KeyVersionNumber
+    ldbsearch -H /var/lib/samba/private/secrets.ldb '(samAccountName=DC2$)' msDS-KeyVersionNumber whenChanged
+    ```
+
+First stop SSSD on every DC that has it, so that it changes no password again:
+`systemctl disable --now sssd`. Do not run `realm leave --remove` or `adcli delete-computer`:
+they delete the DC's own computer account.
+
+??? note "How a DC was put right (Samba 4.19, two DCs)"
+    Tested once, on a domain where SSSD had joined one of its two DCs again. The DC gets one new
+    password, written on its account on both DCs and in its own `secrets.ldb`. A mistake in
+    `secrets.ldb` can stop Samba from starting, so take a snapshot or a backup of the DC first.
+
+    1. On the healthy DC, make a random password in a file only root can read, and give it to
+       the broken DC's account:
+
+        ```bash
+        umask 077; python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print('Aa1-'+''.join(secrets.choice(a) for _ in range(40)))" > /root/dc-machine.pw
+        samba-tool user setpassword 'DC2$' -H /var/lib/samba/private/sam.ldb --newpassword="$(cat /root/dc-machine.pw)"
+        ```
+
+    2. Copy the file to the broken DC. There, stop Samba (`systemctl stop samba-ad-dc`) and run
+       the same `samba-tool user setpassword` command, so its own copy of the account agrees.
+    3. Still with Samba stopped, write the password into `secrets.ldb` with Samba's own
+       `secretsdb_self_join`, which `samba-tool domain join` uses. It keeps the old password as
+       `priorSecret` and rewrites `secrets.keytab`. This script checks everything first and
+       writes only with `--write`. Set the four names at the top:
+
+        ```python
+        #!/usr/bin/env python3
+        """Write a DC's new machine password into secrets.ldb, as 'samba-tool domain join' does.
+
+        Run on that DC as root, with Samba stopped, after its account has the new password:
+            python3 /root/fix-dc-secret.py           checks, and changes nothing
+            python3 /root/fix-dc-secret.py --write   writes
+        """
+        import sys
+        import ldb
+        from samba import Ldb
+        from samba.auth import system_session
+        from samba.param import LoadParm
+        from samba.samdb import SamDB
+        from samba.ndr import ndr_unpack
+        from samba.dcerpc import misc, security
+        from samba.provision import secretsdb_self_join
+
+        # Your domain's NetBIOS name, Kerberos realm and DNS name, and the DC's short name.
+        DOMAIN, REALM, DNSDOMAIN, NAME = "EXAMPLE", "EXAMPLE.COM", "example.com", "DC2"
+        PWFILE = "/root/dc-machine.pw"
+
+        lp = LoadParm()
+        lp.load_default()
+        samdb = SamDB(url=lp.samdb_url(), session_info=system_session(), lp=lp)
+        domain_sid = samdb.get_domain_sid()
+        account = samdb.search(expression="(sAMAccountName=%s$)" % NAME, attrs=["msDS-KeyVersionNumber"])
+        account_kvno = int(account[0]["msDS-KeyVersionNumber"][0])
+
+        secrets = Ldb(lp.private_path("secrets.ldb"), session_info=system_session(), lp=lp)
+        dn = "flatname=%s,cn=Primary Domains" % DOMAIN
+        found = secrets.search(base=dn, scope=ldb.SCOPE_BASE,
+                               attrs=["realm", "saltPrincipal", "secureChannelType", "samAccountName",
+                                      "msDS-KeyVersionNumber", "objectSid", "privateKeytab", "servicePrincipalName"])
+        if len(found) != 1:
+            sys.exit("STOP: no %s in secrets.ldb" % dn)
+        cur = found[0]
+
+        def one(attr):
+            return str(cur[attr][0]) if attr in cur else None
+
+        secret_kvno = int(one("msDS-KeyVersionNumber") or 0)
+        checks = [
+            # Samba's join stores the realm as the DNS name, in lower case.
+            ("realm", one("realm"), DNSDOMAIN),
+            ("saltPrincipal", one("saltPrincipal"), "host/%s.%s@%s" % (NAME.lower(), DNSDOMAIN, REALM)),
+            ("secureChannelType", one("secureChannelType"), str(misc.SEC_CHAN_BDC)),
+            ("samAccountName", one("samAccountName"), "%s$" % NAME),
+            ("objectSid", str(ndr_unpack(security.dom_sid, cur["objectSid"][0])) if "objectSid" in cur else None, domain_sid),
+            ("privateKeytab", one("privateKeytab"), "secrets.keytab"),
+        ]
+        bad = False
+        for attr, have, want in checks:
+            ok = have == want
+            bad |= not ok
+            print("%-18s %-45s %s" % (attr, have, "ok" if ok else "EXPECTED %s" % want))
+        print("%-18s %s" % ("servicePrincipalName", ", ".join(str(v) for v in cur["servicePrincipalName"]) if "servicePrincipalName" in cur else None))
+        print("key version: secrets.ldb has %d, the account here has %d" % (secret_kvno, account_kvno))
+
+        try:
+            password = open(PWFILE).read().strip()
+        except OSError as e:
+            sys.exit("STOP: cannot read %s: %s" % (PWFILE, e))
+        if len(password) < 30:
+            sys.exit("STOP: %s holds only %d characters" % (PWFILE, len(password)))
+        if account_kvno <= secret_kvno:
+            sys.exit("STOP: the account is not newer than the secret. Set the new password on the account first.")
+        if bad:
+            sys.exit("STOP: secrets.ldb is not as expected; nothing was written.")
+
+        if "--write" not in sys.argv:
+            print("All as expected. Nothing written. Run again with --write.")
+            sys.exit(0)
+
+        secretsdb_self_join(secrets, domain=DOMAIN, realm=DNSDOMAIN, dnsdomain=DNSDOMAIN, netbiosname=NAME,
+                            domainsid=security.dom_sid(domain_sid), machinepass=password,
+                            secure_channel_type=misc.SEC_CHAN_BDC, key_version_number=account_kvno)
+        after = secrets.search(base=dn, scope=ldb.SCOPE_BASE, attrs=["msDS-KeyVersionNumber", "whenChanged", "priorSecret"])[0]
+        print("Written. secrets.ldb key version %s, changed %s, old password kept as priorSecret: %s"
+              % (after["msDS-KeyVersionNumber"][0], after["whenChanged"][0], "priorSecret" in after))
+        ```
+
+    4. Start Samba on the broken DC. `samba-tool drs showrepl --summary`, with no `-U`, should
+       now say `[ALL GOOD]`.
+    5. Restart Samba on its partners. They still hold tickets for the DC's old password, and
+       pulling from it fails with error 31 (`WERR_GEN_FAILURE`) until they get new ones.
+    6. Check both directions with `samba-tool drs replicate <to-DC> <from-DC> <domain DN>`,
+       then remove the password file on both DCs with `shred -u`.
+    7. Undo the rest: `apt purge` SSSD, realmd and adcli, take `sss` out of
+       `/etc/nsswitch.conf`, check that no file in `/etc/pam.d/` still names `pam_sss`, move
+       `/etc/krb5.keytab` aside, and put Samba's Kerberos settings back with
+       `cp /var/lib/samba/private/krb5.conf /etc/krb5.conf`.
+
 ## Sites and subnets
 
 A **site** is a place with a fast network, such as an office. A computer finds its site

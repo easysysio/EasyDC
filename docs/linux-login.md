@@ -8,6 +8,14 @@ distributions the package names and the SSH service name differ.
 For the keys themselves, and the one-time schema change they need, see
 [SSH keys](managing.md#ssh-keys).
 
+!!! danger "Not on a domain controller"
+    These steps are for member servers only. On a Samba DC, `realm join`, `adcli` and SSSD give
+    the DC's computer account a new password that Samba does not know, and replication stops
+    with error 1326 once the DC's tickets run out, minutes or hours later. SSSD can then change
+    the password again every 30 days. A DC needs none of this: winbind already gives it the
+    domain's users and groups, and `sudo` on a DC keeps using `/etc/sudoers`. If it has
+    happened, see [Error 1326](managing.md#error-1326-a-dcs-sign-in-is-refused).
+
 ## What you need first
 
 - **The SSH keys tab ready.** Open a user in EasyDC and check that the tab is not grey. If it

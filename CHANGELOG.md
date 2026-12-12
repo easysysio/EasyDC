@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- The Replication page and the *Replication partners* health check explain error 1326: the sign-in was refused, because one of the two DCs has a machine password that no longer matches its own copy. That is what happens when SSSD, `realm join` or `adcli` is run on a DC. The guide says how to confirm it, and how a DC was put right.
+
+### Documentation
+- "Signing in to Linux" now warns, at the top, that its steps are for member servers only. On a Samba DC they give the DC's account a password Samba does not know, and replication stops.
+
 ## [0.9.1] - 2026-12-12
 
 ### Fixed
