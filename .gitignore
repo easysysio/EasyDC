@@ -39,3 +39,5 @@ easydc.db-*
 
 # Built documentation site — mkdocs build output
 /site/
+# Material privacy plugin downloads
+.cache/

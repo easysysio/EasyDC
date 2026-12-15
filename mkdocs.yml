@@ -17,7 +17,8 @@ repo_name: easysysio/EasyDC
 copyright: >
   MIT licensed · part of the EasySYS suite ·
   Contact <a href="mailto:support@easysys.io">support@easysys.io</a> ·
-  <a href="#__consent">Cookie settings</a>
+  <a href="#__consent">Cookie settings</a> ·
+  <a href="https://easysys.io/privacy/">Privacy</a>
 
 nav:
   - Home: index.md
@@ -91,6 +92,9 @@ markdown_extensions:
 plugins:
   - search
   - glightbox
+  # Serves the fonts and other external assets from this site, downloaded at
+  # build time, so visitors' browsers don't contact Google Fonts or CDNs.
+  - privacy
 
 extra:
   # Visits are counted with Google Analytics, and only for a visitor who
@@ -106,7 +110,8 @@ extra:
     description: >-
       This site uses Google Analytics to count visits and see which pages are
       read, so the documentation can be made better. Nothing is sent unless
-      you accept.
+      you accept. See the <a href="https://easysys.io/privacy/">privacy
+      policy</a>.
     actions:
       - accept
       - reject
