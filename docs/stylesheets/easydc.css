@@ -290,3 +290,25 @@ body:not(:has(.es-home)) .md-typeset h3 {
   color: var(--es-accent-text);
   border-color: var(--es-accent-text);
 }
+
+/* ==========================================================================
+   Light/dark button in the landing page's navbar
+   The theme's own switch is in the header this page hides; the button flips
+   it (javascripts/theme-toggle.js). It shows the moon in light mode and the
+   sun in dark mode.
+   ========================================================================== */
+
+.es-home .es-theme-toggle {
+  padding: 10px 11px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.es-home .es-theme-toggle svg {
+  display: block;
+}
+
+[data-md-color-scheme="slate"] .es-home .es-theme-toggle .es-theme-moon,
+body:not([data-md-color-scheme="slate"]) .es-home .es-theme-toggle .es-theme-sun {
+  display: none;
+}

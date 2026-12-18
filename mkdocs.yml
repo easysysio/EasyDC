@@ -128,8 +128,10 @@ extra_css:
   # Bump ?v= whenever a stylesheet changes so browsers fetch the new file
   # instead of serving a cached copy.
   - stylesheets/easysys.css?v=3
-  - stylesheets/easydc.css?v=2
+  - stylesheets/easydc.css?v=3
 
 extra_javascript:
   # Makes the cookie banner's Accept button accept after an earlier Reject.
   - javascripts/consent.js?v=1
+  # The landing page's light/dark button flips the theme's own switch.
+  - javascripts/theme-toggle.js?v=1
