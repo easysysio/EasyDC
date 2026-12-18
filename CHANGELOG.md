@@ -2,11 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.9.2] - 2026-12-18
 
 ### Added
 - The Replication page and the *Replication partners* health check explain error 1326: the sign-in was refused, because one of the two DCs has a machine password that no longer matches its own copy. That is what happens when SSSD, `realm join` or `adcli` is run on a DC. The guide says how to confirm it, and how a DC was put right.
-
 - Group Policy finds GPO folders whose permissions Windows cannot read, and repairs them. EasyDC 0.6.0 to 0.7.3 put the "Apply group policy" entry, an object entry, in an access list marked revision 2, which Windows refuses: `icacls`, `Get-Acl` and GPMC's **Detect Now** failed with error 58, although clients still applied the GPO. The SYSVOL check now names the DCs where a GPO's folder has such a list, the comparison of contents and permissions lists every file and folder affected, and the *SYSVOL on every DC* health check warns. **Repair permissions** on the GPO rewrites them on every DC that holds the folder, with the same entries, and checks that each DC kept them. Found with a Windows 10 client on LAB.
 
 ### Documentation
