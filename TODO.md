@@ -355,8 +355,11 @@ access is managed from either side.
   the screenshots and the one-line Docker install, and let real users shape what comes next.
   Add a few short guides to the website, so people searching for the task find EasyDC, such as
   "Reset an AD password without RSAT" and "Manage Samba AD from a browser".
-- **Finish the SYSVOL test on LAB:** check the "EasyDC SYSVOL Test" GPO in GPMC, then delete it.
-  This needs a Windows computer too.
+- **Finish the SYSVOL test on LAB:** checked from WIN10LAB on 2026-12-18. `Get-GPO` and
+  `Get-GPOReport` read "EasyDC SYSVOL Test", and `icacls` found that Windows could not read the
+  permissions EasyDC 0.6.0 to 0.7.3 wrote (error 58), which **Repair permissions** now fixes.
+  A GPO made by the current EasyDC reads fine. Left: repair it on TESTDC2 with the button,
+  check it there with `icacls`, run GPMC's **Detect Now** on it, then delete it.
 - **Keep a short list of known Samba problems that affect EasyDC features**, with the affected
   versions, what goes wrong, what to do and a source. Add one only after reproducing it, or
   when Samba's code clearly shows the fix. For a distribution's package, say it may be
@@ -860,7 +863,7 @@ Tested on LAB26, a new domain with Samba 4.23.6 on Ubuntu 26.04:
 
 Still to test, but not holding up the release:
 
-- **With Windows, which LAB does not have:** edit a GPO in GPMC and check that its new files
+- **With Windows (WIN10LAB, a Windows 10 client in LAB since 2026-12-18):** edit a GPO in GPMC and check that its new files
   have no object ACEs (`OA` or `OD` in `samba-tool ntacl get --as-sddl`). Then check that a
   Windows client applies the GPO.
 - **Changing a GPO's permissions in GPMC.** `Machine`, `User` and `GPT.INI` are protected from
@@ -870,7 +873,9 @@ Still to test, but not holding up the release:
   `sysvolcheck` will then report the GPO. This needs Windows too.
 - **`sysvolcheck` on LAB:** it may report the new GPO, because Samba 4.17, 4.20, 4.21 and 4.22
   expect object ACEs (4.13, 4.15 and 4.23 do not; 4.14, 4.16, 4.18 and 4.19 were not checked).
-  Do not run `sysvolreset`: on a version that expects them, it would put them back.
+  Do not run `sysvolreset`: on a version that expects them, it would put them back. On
+  2026-12-18 it was run on TESTDC to fix the 0.6 permissions, and Samba 4.19 put the object
+  entry back, marked revision 4, which Windows reads: so 4.19 expects them too.
 - **Not reproduced with EasyDC:** SAMADCON reports that object ACEs stop GPO creation on a
   Synology Directory Server, and give new files malformed permissions on Samba 4.22.
 

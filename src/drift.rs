@@ -30,6 +30,9 @@ pub struct Copy {
     pub version: Option<u32>,
     /// By lowercased path: Windows names ignore case, and so do clients.
     pub entries: BTreeMap<String, Entry>,
+    /// Windows cannot read the permissions of the folder itself: see
+    /// [`crate::sd::Descriptor::windows_rejects`].
+    pub windows_unreadable: bool,
 }
 
 impl Copy {
@@ -130,6 +133,9 @@ pub struct GpoDrift {
     /// It holds sudo rules for Linux computers (`samba-tool gpo manage
     /// sudoers`): a rule removed on one DC still grants root through another.
     pub sudo: bool,
+    /// The DCs whose copy has permissions Windows cannot read, which
+    /// "Repair permissions" rewrites.
+    pub windows_unreadable: Vec<String>,
 }
 
 /// Where Samba keeps a GPO's sudo rules, lowercased.
@@ -237,6 +243,15 @@ pub fn compare(copy: &Copy, reference: &Copy, reference_dc: &str) -> (State, Str
     (State::Different, detail)
 }
 
+/// "DC1", "DC1 and DC2", "DC1, DC2 and DC3".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -326,12 +341,34 @@ pub fn report(realm: &str, pdc: &str, gpos: &[DirectoryGpo], dcs: &[DcHolding]) 
                 _ => {}
             }
         }
+        let windows_unreadable: Vec<String> = dcs
+            .iter()
+            .filter(|d| matches!(&d.holding, Holding::Read { gpos, .. } if gpos.get(&gpo.guid).is_some_and(|c| c.windows_unreadable)))
+            .map(|d| d.name.clone())
+            .collect();
+        if !windows_unreadable.is_empty() {
+            notes.push(format!(
+                "Windows cannot read the permissions of its folder on {}: they hold an entry in a form Windows refuses, as EasyDC 0.6.0 to 0.7.3 wrote them. \
+                 Clients still apply the GPO, but GPMC, icacls and Get-Acl fail with error 58. Repair permissions rewrites them, without changing who has which rights.",
+                and_list(&windows_unreadable)
+            ));
+        }
         let state = cells.iter().map(|c| c.state).max().unwrap_or(State::Unknown);
         let sudo = dcs.iter().any(|d| match &d.holding {
             Holding::Read { gpos, .. } => gpos.get(&gpo.guid).is_some_and(|c| c.entries.keys().any(|k| k.starts_with(SUDO_FOLDER))),
             Holding::Unreadable(_) => false,
         });
-        out.push(GpoDrift { guid: gpo.guid.clone(), name: gpo.name.clone(), version: gpo.version, notes, cells, state, label: state.label(), sudo });
+        out.push(GpoDrift {
+            guid: gpo.guid.clone(),
+            name: gpo.name.clone(),
+            version: gpo.version,
+            notes,
+            cells,
+            state,
+            label: state.label(),
+            sudo,
+            windows_unreadable,
+        });
     }
     // The worst first, and among drifted GPOs, those with sudo rules.
     out.sort_by(|a, b| {
@@ -398,6 +435,8 @@ pub struct Access {
     /// Sorted: Samba writes the same entries in the same order, and a sync
     /// that keeps them does too, so the order alone is not reported.
     pub grants: Vec<Grant>,
+    /// Windows cannot read these permissions at all.
+    pub windows_unreadable: bool,
 }
 
 impl Access {
@@ -415,7 +454,7 @@ impl Access {
             })
             .collect();
         grants.sort();
-        Access { owner: sid(d.owner()), group: sid(d.group()), protected: d.dacl_protected(), grants }
+        Access { owner: sid(d.owner()), group: sid(d.group()), protected: d.dacl_protected(), grants, windows_unreadable: d.windows_rejects() }
     }
 
     pub fn sids(&self) -> impl Iterator<Item = &String> {
@@ -473,6 +512,8 @@ pub struct FullCell {
     pub permissions: Vec<String>,
     /// What could not be compared, such as a file over the size limit.
     pub not_compared: Vec<String>,
+    /// Files and folders whose permissions Windows cannot read.
+    pub windows: Vec<String>,
     /// Files read and hashed.
     pub files: usize,
 }
@@ -596,6 +637,7 @@ pub fn full_report(guid: &str, name: &str, dcs: &[FullDc], names: &HashMap<Strin
                 contents: Vec::new(),
                 permissions: Vec::new(),
                 not_compared: Vec::new(),
+                windows: Vec::new(),
                 files,
             };
             match (&d.full, reference) {
@@ -648,7 +690,11 @@ pub fn full_report(guid: &str, name: &str, dcs: &[FullDc], names: &HashMap<Strin
                 }
                 (Full::Read(_), None) => {}
             }
+            if let Full::Read(items) = &d.full {
+                cell.windows = items.values().filter(|i| i.access.as_ref().is_ok_and(|a| a.windows_unreadable)).map(|i| shown(&i.path)).collect();
+            }
             cell.label = cell.state.label();
+            cell.windows = trim(cell.windows);
             cell.contents = trim(cell.contents);
             cell.permissions = trim(cell.permissions);
             cell.not_compared = trim(cell.not_compared);
@@ -807,6 +853,20 @@ mod tests {
     }
 
     #[test]
+    fn permissions_windows_cannot_read_are_a_note_naming_the_dcs() {
+        let mut old = copy(3, &[]);
+        old.windows_unreadable = true;
+        let r = report("lab.test", "DC1", &directory(3), &[dc("DC1", Some(old.clone())), dc("DC2", Some(copy(3, &[]))), dc("DC3", Some(old))]);
+        let g = &r.gpos[0];
+        assert_eq!(g.windows_unreadable, ["DC1", "DC3"]);
+        assert_eq!(states(&r), [("DC1".into(), State::InSync), ("DC2".into(), State::InSync), ("DC3".into(), State::InSync)]);
+        assert_eq!(g.notes.len(), 1);
+        assert!(g.notes[0].starts_with("Windows cannot read the permissions of its folder on DC1 and DC3:"), "{}", g.notes[0]);
+        assert_eq!(r.drifted().count(), 1, "a GPO to look at");
+        assert_eq!(and_list(&["A".into(), "B".into(), "C".into()]), "A, B and C");
+    }
+
+    #[test]
     fn folders_without_a_gpo_and_the_scripts_folder() {
         let orphan = "11111111-2222-3333-4444-555555555555";
         let mut scripts = Copy::default();
@@ -893,7 +953,7 @@ mod tests {
     fn access(grants: &[Grant]) -> Result<Access, String> {
         let mut grants = grants.to_vec();
         grants.sort();
-        Ok(Access { owner: Some(ADMINS.into()), group: Some(ADMINS.into()), protected: true, grants })
+        Ok(Access { owner: Some(ADMINS.into()), group: Some(ADMINS.into()), protected: true, grants, windows_unreadable: false })
     }
 
     fn standard() -> Result<Access, String> {
@@ -965,6 +1025,18 @@ mod tests {
                 "Machine: Authenticated Users has read and execute on DC1, not here",
             ]
         );
+    }
+
+    #[test]
+    fn permissions_windows_cannot_read_are_listed_on_every_dc() {
+        let mut old = gpo(&[("GPT.INI", "aa", 22)]);
+        for key in ["", "gpt.ini"] {
+            old.get_mut(key).unwrap().access.as_mut().unwrap().windows_unreadable = true;
+        }
+        let r = full(vec![("DC1", Full::Read(old.clone())), ("DC2", Full::Read(old)), ("DC3", Full::Read(gpo(&[("GPT.INI", "aa", 22)])))]);
+        assert_eq!(r.cells[0].windows, ["The GPO's folder", "GPT.INI"], "on the reference too");
+        assert_eq!((r.cells[1].state, r.cells[1].windows.len()), (State::InSync, 2));
+        assert!(r.cells[2].windows.is_empty());
     }
 
     #[test]

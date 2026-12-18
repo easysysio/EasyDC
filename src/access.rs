@@ -320,6 +320,7 @@ mod tests {
         assert_eq!(post("/servers/:id/dns/:zone/add"), Need::Edit(Area::DnsRecords));
         assert_eq!(post("/servers/:id/dns-zones/:zone/delete"), Need::Edit(Area::DnsZones));
         assert_eq!(post("/servers/:id/gpo/:guid/links/add"), Need::Edit(Area::Gpos));
+        assert_eq!(post("/servers/:id/gpo/:guid/repair"), Need::Edit(Area::Gpos));
         assert_eq!(post("/servers/:id/ous/rename"), Need::Edit(Area::Ous));
         assert_eq!(post("/servers/:id/policy/pso/:name/apply"), Need::Edit(Area::PasswordPolicies));
         assert_eq!(post("/servers/:id/policy"), Need::Edit(Area::PasswordPolicies));

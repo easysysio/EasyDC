@@ -36,6 +36,8 @@ const WRITE_DAC: u32 = 0x0004_0000;
 const WRITE_OWNER: u32 = 0x0008_0000;
 /// Owner, group and DACL.
 const OWNER_GROUP_DACL: u32 = 0x07;
+/// The DACL alone.
+const DACL_ONLY: u32 = 0x04;
 /// The DACL stands alone, and takes nothing from the Policies folder.
 const PROTECTED_DACL: u32 = 0x8000_0000;
 const DEFAULT_GPOS: [&str; 2] = ["31B2F340-016D-11D2-945F-00C04FB984F9", "6AC1786C-016F-11D2-945F-00C04FB984F9"];
@@ -166,11 +168,16 @@ impl Share {
     }
 
     async fn set_descriptor(&mut self, path: &str, descriptor: &Descriptor) -> LdapResult<()> {
-        let file_id = self.open_with(path, READ_CONTROL | WRITE_DAC | WRITE_OWNER, 0).await?;
+        self.set_security(path, descriptor, OWNER_GROUP_DACL | PROTECTED_DACL, READ_CONTROL | WRITE_DAC | WRITE_OWNER).await
+    }
+
+    /// Write the parts of `descriptor` that `information` names.
+    async fn set_security(&mut self, path: &str, descriptor: &Descriptor, information: u32, access: u32) -> LdapResult<()> {
+        let file_id = self.open_with(path, access, 0).await?;
         let req = SetInfoRequest {
             info_type: InfoType::Security,
             file_info_class: 0,
-            additional_information: OWNER_GROUP_DACL | PROTECTED_DACL,
+            additional_information: information,
             file_id,
             buffer: descriptor.to_bytes(),
         };
@@ -274,7 +281,11 @@ impl Share {
             if !is_guid(guid) || !e.is_directory || e.is_link() {
                 continue;
             }
-            let copy = self.walk(&format!("{policies}/{}", e.name)).await?;
+            let folder = format!("{policies}/{}", e.name);
+            let mut copy = self.walk(&folder).await?;
+            // One more request per GPO: the folder's own permissions. What
+            // is inside is read by the full comparison.
+            copy.windows_unreadable = self.read_descriptor(&folder).await.is_ok_and(|d| d.windows_rejects());
             gpos.insert(guid.to_uppercase(), copy);
         }
         let scripts_dir = format!("{realm}/scripts");
@@ -464,6 +475,121 @@ pub async fn full_report(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str,
         .collect();
     let names = crate::delegation::trustees(conn, base_dn, &sids).await.into_iter().map(|(sid, who)| (sid, who.name)).collect();
     Ok(drift::full_report(&guid, &gpo.display_name, &dcs, &names, HASH_LIMIT))
+}
+
+// ── permissions Windows cannot read ─────────────────────────────────────────
+
+impl Share {
+    /// In `root` and everything inside it, rewrite each access list that
+    /// Windows refuses (see [`Descriptor::windows_rejects`]) in the form it
+    /// reads, and check that the DC kept it. Only the DACL is written, with
+    /// the same entries. Links are never followed. Returns how many files
+    /// and folders were rewritten.
+    async fn repair_for_windows(&mut self, root: &str) -> LdapResult<usize> {
+        let mut paths = vec![root.to_string()];
+        let mut pending = vec![root.to_string()];
+        while let Some(dir) = pending.pop() {
+            let entries = self.client.list_directory(&mut self.tree, &dir).await.map_err(|e| format!("{dir}: {e}"))?;
+            for e in entries {
+                if e.name == "." || e.name == ".." || e.is_link() {
+                    continue;
+                }
+                if e.name.contains(['\\', '/']) {
+                    return Err(format!("{dir} holds a name EasyDC will not read: {}", e.name));
+                }
+                let path = format!("{dir}/{}", e.name);
+                if e.is_directory {
+                    pending.push(path.clone());
+                }
+                paths.push(path);
+                if paths.len() > MAX_ENTRIES {
+                    return Err(format!("{root} holds more than {MAX_ENTRIES} files and folders, so EasyDC did not change it."));
+                }
+            }
+        }
+        let mut rewritten = 0;
+        for path in paths {
+            let found = self.read_descriptor(&path).await?;
+            if !found.windows_rejects() {
+                continue;
+            }
+            let wanted = found.readable_by_windows();
+            self.set_security(&path, &wanted, DACL_ONLY, READ_CONTROL | WRITE_DAC).await?;
+            let kept = self.read_descriptor(&path).await?;
+            if kept.windows_rejects() || !kept.same_access(&wanted) || kept.dacl_protected() != wanted.dacl_protected() {
+                return Err(format!("{path} did not keep the rewritten permissions."));
+            }
+            rewritten += 1;
+        }
+        Ok(rewritten)
+    }
+}
+
+/// Rewrite one GPO's permissions that Windows cannot read, on every DC that
+/// holds its folder, one DC at a time. Who has which rights does not change.
+/// Returns what was done on each DC.
+pub async fn repair_for_windows(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> LdapResult<String> {
+    if !is_guid(guid) {
+        return Err("That is not a GPO's GUID.".to_string());
+    }
+    let gpos = ldap::list_gpos(conn, base_dn).await?;
+    if !gpos.iter().any(|g| g.guid_url.eq_ignore_ascii_case(guid)) {
+        return Err("There is no GPO with that GUID in the directory.".to_string());
+    }
+    let (_, infos, _) = fsmo::overview(conn, base_dn).await?;
+    let (domain, user) = who_am_i(conn).await?;
+    let realm = ldap::base_dn_to_domain(base_dn).to_lowercase();
+    let folder = gpo_folder(&realm, &guid.to_uppercase());
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for dc in &infos {
+        let repair = async {
+            if dc.dns_host_name.is_empty() {
+                return Err("it has no DNS name in the directory, so EasyDC cannot reach it.".to_string());
+            }
+            let mut share = Share::connect(server, &dc.dns_host_name, &domain, &user).await?;
+            let result = if share.is_folder(&folder).await { share.repair_for_windows(&folder).await.map(Some) } else { Ok(None) };
+            share.close().await;
+            result
+        };
+        match tokio::time::timeout(FULL_WAIT, repair).await {
+            Ok(Ok(Some(0))) => done.push(format!("{}: nothing to rewrite", dc.name)),
+            Ok(Ok(Some(1))) => done.push(format!("{}: 1 file or folder rewritten", dc.name)),
+            Ok(Ok(Some(n))) => done.push(format!("{}: {n} files and folders rewritten", dc.name)),
+            Ok(Ok(None)) => done.push(format!("{}: no folder", dc.name)),
+            Ok(Err(e)) => failed.push(format!("{}: {e}", dc.name)),
+            Err(_) => failed.push(format!("{}: it did not finish within {} seconds", dc.name, FULL_WAIT.as_secs())),
+        }
+    }
+    if !failed.is_empty() {
+        let mut message = format!("The permissions were not repaired everywhere. {}.", failed.join("; "));
+        if !done.is_empty() {
+            message.push_str(&format!(" Done: {}.", done.join("; ")));
+        }
+        return Err(message);
+    }
+    Ok(done.join("; "))
+}
+
+/// Give a GPO's folder and its GPT.INI on the PDC emulator the permissions
+/// EasyDC 0.6.0 to 0.7.3 wrote, which Windows cannot read. Only for tests.
+#[cfg(test)]
+pub async fn write_as_0_6(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> LdapResult<()> {
+    let guid = guid.to_uppercase();
+    let mut t = open_pdc(server, conn, base_dn).await?;
+    let gpo_dn = format!("CN={{{guid}}},CN=Policies,CN=System,{base_dn}");
+    let old = ldap::gpo_descriptor(&mut t.ldap, &gpo_dn).await?.as_written_by_0_6();
+    let folder = gpo_folder(&t.realm, &guid);
+    let mut result = Ok(());
+    for path in [folder.clone(), format!("{folder}/GPT.INI")] {
+        result = result.and(t.share.set_descriptor(&path, &old).await);
+    }
+    let kept = t.share.read_descriptor(&folder).await;
+    t.share.close().await;
+    result?;
+    if !kept?.windows_rejects() {
+        return Err(format!("{} did not keep the old permissions on {folder}.", t.dc));
+    }
+    Ok(())
 }
 
 /// The PDC emulator, over LDAP and SMB.

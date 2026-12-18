@@ -987,7 +987,9 @@ fn judge_sysvol(report: LdapResult<crate::drift::Report>) -> CheckResult {
             c = c.line(format!("{}: {note}", g.name));
         }
     }
-    let mut warned = report.drifted().any(|g| !g.notes.is_empty());
+    // Notes other than permissions Windows cannot read, which a sync does not fix.
+    let mut warned = report.drifted().any(|g| g.notes.len() > usize::from(!g.windows_unreadable.is_empty()));
+    let unreadable = report.gpos.iter().any(|g| !g.windows_unreadable.is_empty());
     for d in report.unread() {
         c = c.line(format!("{} could not be read: {}", d.name, d.error.as_deref().unwrap_or("")));
         warned = true;
@@ -1009,13 +1011,22 @@ fn judge_sysvol(report: LdapResult<crate::drift::Report>) -> CheckResult {
         "Copy SYSVOL from {}, the PDC emulator, to the other DCs with your SYSVOL sync, such as rsync with extended attributes as Samba's wiki describes. If the permissions do not come along, run `samba-tool ntacl sysvolreset` on each DC it copied to.",
         if report.pdc.is_empty() { "the PDC emulator".to_string() } else { report.pdc.clone() }
     );
+    let repair_hint = "For permissions Windows cannot read, open the GPO on the Group Policy page and click Repair permissions, or run `samba-tool ntacl sysvolreset` on each DC named.";
+    let hint = |copy: bool| match (copy, unreadable) {
+        (true, true) => format!("{copy_hint} {repair_hint}"),
+        (true, false) => copy_hint.clone(),
+        _ => repair_hint.to_string(),
+    };
     let gpos = |n: usize| if n == 1 { "1 GPO".to_string() } else { format!("{n} GPOs") };
     if failed > 0 {
         let what = if failed == 1 { "1 GPO is".to_string() } else { format!("{failed} GPOs are") };
-        return c.set(FAIL, format!("{what} not the same on every DC, so clients get different settings depending on the DC they ask")).fix(copy_hint);
+        return c.set(FAIL, format!("{what} not the same on every DC, so clients get different settings depending on the DC they ask")).fix(hint(true));
     }
     if warned {
-        return c.set(WARN, "Every GPO is the same on the DCs that were read, but something needs a look").fix(copy_hint);
+        return c.set(WARN, "Every GPO is the same on the DCs that were read, but something needs a look").fix(hint(true));
+    }
+    if unreadable {
+        return c.set(WARN, "Windows cannot read the permissions of some GPO folders, so GPMC reports errors on them").fix(hint(false));
     }
     if report.dcs.len() < 2 {
         return c.set(PASS, format!("One DC: {}, matching the directory", gpos(report.gpos.len())));
@@ -2058,6 +2069,26 @@ mod tests {
 
         let c = judge_sysvol(Err("no route".into()));
         assert_eq!(c.status, SKIP);
+    }
+
+    #[test]
+    fn sysvol_warns_when_windows_cannot_read_a_gpos_permissions() {
+        let mut r = sysvol(3, Some(3), false);
+        r.gpos[0].windows_unreadable = vec!["DC1".into()];
+        r.gpos[0].notes.push("Windows cannot read the permissions of its folder on DC1.".into());
+        let c = judge_sysvol(Ok(r));
+        assert_eq!(c.status, WARN);
+        assert!(c.summary.starts_with("Windows cannot read"), "{}", c.summary);
+        let fix = c.remediation.as_deref().unwrap();
+        assert!(fix.contains("Repair permissions") && !fix.contains("rsync"), "{fix}");
+
+        // With a copy missing as well: both hints.
+        let mut r = sysvol(3, None, false);
+        r.gpos[0].windows_unreadable = vec!["DC1".into()];
+        let c = judge_sysvol(Ok(r));
+        assert_eq!(c.status, FAIL);
+        let fix = c.remediation.as_deref().unwrap();
+        assert!(fix.contains("Repair permissions") && fix.contains("rsync"), "{fix}");
     }
 
     #[test]

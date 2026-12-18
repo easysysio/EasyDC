@@ -453,6 +453,48 @@ async fn one_gpo_is_compared_in_full() {
     .await;
 }
 
+/// A folder with the permissions EasyDC 0.6.0 to 0.7.3 wrote, which Windows
+/// cannot read, is found, and repaired without changing who has which rights.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn permissions_windows_cannot_read_are_found_and_repaired() {
+    in_test_ou(async |server, conn, base_dn, _ou| {
+        let name = unique("EasyDC test GPO ");
+        crate::sysvol::create_gpo(server, conn, base_dn, &name).await?;
+        let gpos = ldap::list_gpos(conn, base_dn).await?;
+        let guid = gpos.iter().find(|g| g.display_name == name).map(|g| g.guid_url.clone()).ok_or("the new GPO is not listed")?;
+        let steps: LdapResult<()> = async {
+            let find = |r: crate::drift::Report| r.gpos.into_iter().find(|g| g.guid.eq_ignore_ascii_case(&guid)).ok_or("the GPO is not in the report".to_string());
+            let new = find(crate::sysvol::drift_report(server, conn, base_dn).await?)?;
+            check!(new.windows_unreadable.is_empty(), "a new GPO's folder is unreadable to Windows on {:?}", new.windows_unreadable);
+
+            crate::sysvol::write_as_0_6(server, conn, base_dn, &guid).await?;
+            let old = find(crate::sysvol::drift_report(server, conn, base_dn).await?)?;
+            eprintln!("found: {:?} {:?}", old.windows_unreadable, old.notes);
+            check!(!old.windows_unreadable.is_empty(), "the old permissions were not found");
+            let before = crate::sysvol::full_report(server, conn, base_dn, &guid).await?;
+            let pdc = before.cells.first().ok_or("no DC in the full report")?;
+            check!(pdc.windows == ["The GPO's folder", "GPT.INI"], "the full comparison lists {:?}", pdc.windows);
+
+            let done = crate::sysvol::repair_for_windows(server, conn, base_dn, &guid).await?;
+            eprintln!("repaired: {done}");
+            check!(done.contains("2 files and folders rewritten"), "{done}");
+            let fixed = find(crate::sysvol::drift_report(server, conn, base_dn).await?)?;
+            check!(fixed.windows_unreadable.is_empty() && fixed.notes.is_empty(), "after the repair: {:?} {:?}", fixed.windows_unreadable, fixed.notes);
+            let after = crate::sysvol::full_report(server, conn, base_dn, &guid).await?;
+            let pdc = after.cells.first().ok_or("no DC in the full report")?;
+            check!(pdc.windows.is_empty() && pdc.not_compared.is_empty(), "after the repair: {:?} {:?}", pdc.windows, pdc.not_compared);
+            let again = crate::sysvol::repair_for_windows(server, conn, base_dn, &guid).await?;
+            check!(again.contains("nothing to rewrite") && !again.contains("rewritten"), "a second repair: {again}");
+            Ok(())
+        }
+        .await;
+        crate::sysvol::delete_gpo(server, conn, base_dn, &guid).await?;
+        steps
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "needs a test DC: set EASYDC_TEST_DC"]
 async fn every_dcs_sysvol_is_compared() {

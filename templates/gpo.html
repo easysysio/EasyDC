@@ -125,6 +125,10 @@
         <div class="panel-section">
             <h3 class="h6 mb-2">SYSVOL on each DC</h3>
             <div class="small js-panel-sysvol"><span class="text-muted">Checking…</span></div>
+            <form method="post" class="d-none mt-2 js-panel-repair" data-needs="gpos">
+                <button type="submit" class="btn btn-outline-warning btn-sm"><i class="bi bi-wrench me-1" aria-hidden="true"></i>Repair permissions</button>
+                <div class="small text-muted mt-1">Rewrites the permissions of this GPO's files and folders on <span class="js-repair-dcs"></span> in the form Windows reads. Who has which rights does not change.</div>
+            </form>
         </div>
         <form method="post" class="js-gpo-form" data-needs="gpos">
             <div class="panel-section">
@@ -236,6 +240,8 @@
 
     function fillSysvol(row) {
         const box = panel.querySelector('.js-panel-sysvol');
+        const repair = panel.querySelector('.js-panel-repair');
+        repair.classList.add('d-none');
         if (!sysvol) return;
         box.replaceChildren();
         if (sysvol.error) {
@@ -262,6 +268,9 @@
             list.append(li);
         });
         box.append(list, fullCompare(gpo.guid));
+        repair.classList.toggle('d-none', !gpo.windows_unreadable.length);
+        repair.action = '/servers/{{ server.id }}/gpo/' + encodeURIComponent(gpo.guid) + '/repair';
+        repair.querySelector('.js-repair-dcs').textContent = names(gpo.windows_unreadable);
     }
 
     // The full comparison: every file's contents and permissions, on request.
@@ -305,7 +314,7 @@
             const files = c.files === 1 ? '1 file' : c.files + ' files';
             if (c.reference) li.append(element('div', 'text-muted', files + ' read.'));
             else if (c.state === 'in_sync') li.append(element('div', 'text-muted', files + ', with the same contents and permissions.'));
-            [['Contents', c.contents], ['Permissions', c.permissions], ['Not compared', c.not_compared]].forEach(function (part) {
+            [['Contents', c.contents], ['Permissions', c.permissions], ['Windows cannot read the permissions of', c.windows], ['Not compared', c.not_compared]].forEach(function (part) {
                 if (!part[1].length) return;
                 li.append(element('div', 'text-muted mt-1', part[0] + ':'));
                 const ul = element('ul', 'mb-0 ps-3');
@@ -357,10 +366,10 @@
     // After a GPO was created or deleted on the PDC emulator: which DCs do
     // not have the change yet. A reload does not say it again.
     const params = new URLSearchParams(location.search);
-    const change = ['created', 'deleted']
+    const change = ['created', 'deleted', 'repaired']
         .map(k => ({ what: k, guid: (params.get(k) || '').toUpperCase() }))
         .find(c => /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(c.guid));
-    if (params.has('created') || params.has('deleted')) history.replaceState(null, '', location.pathname + location.hash);
+    if (params.has('created') || params.has('deleted') || params.has('repaired')) history.replaceState(null, '', location.pathname + location.hash);
     const names = list => list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
 
     function explainChange(report) {
@@ -371,7 +380,16 @@
         const gpo = report.gpos && report.gpos.find(g => g.guid.toUpperCase() === change.guid);
         const title = gpo ? gpo.name : 'The GPO';
         const unread = (report.dcs || []).filter(d => d.error).map(d => d.name);
-        if (change.what === 'created') {
+        if (change.what === 'repaired') {
+            lines.push('The permissions of ' + title + ' were rewritten on every DC that holds its folder, in the form Windows reads.');
+            if (report.error) {
+                lines.push('EasyDC could not check them again: ' + report.error);
+                bad = true;
+            } else if (gpo && gpo.windows_unreadable.length) {
+                lines.push('Windows still cannot read them on ' + names(gpo.windows_unreadable) + '.');
+                bad = true;
+            }
+        } else if (change.what === 'created') {
             lines.push(title + ' was created, with its folder on ' + (report.pdc || 'the PDC emulator') + ', the PDC emulator.');
             if (report.error) {
                 lines.push('EasyDC could not check the other DCs: ' + report.error);

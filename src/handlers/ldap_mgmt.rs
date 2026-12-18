@@ -1450,6 +1450,33 @@ pub async fn gpo_delete(
     after_gpo_change(&state, &server, result.map(|()| guid.clone()), "deleted").await
 }
 
+// ── repair GPO permissions ────────────────────────────────────────────────────
+
+/// Rewrite the permissions of a GPO's folder that Windows cannot read, on
+/// every DC that holds it.
+pub async fn gpo_repair(
+    State(state): State<AppState>,
+    CurrentUser(actor): CurrentUser,
+    Path((id, guid)): Path<(i64, String)>,
+) -> Response {
+    let server = match get_server(&state, id).await {
+        None => return redirect_home(),
+        Some(s) => s,
+    };
+
+    let result: Result<String, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        crate::sysvol::repair_for_windows(&server, &mut conn, &base_dn, &guid).await
+    }
+    .await;
+    let target = match &result {
+        Ok(done) => format!("{guid} ({done})"),
+        Err(_) => guid.clone(),
+    };
+    db::log_action(&state.db, &actor, "gpo.repair_permissions", &target, Some(id), &result.clone().map(|_| ())).await;
+    after_gpo_change(&state, &server, result.map(|_| guid.clone()), "repaired").await
+}
+
 // ── GPO links page ────────────────────────────────────────────────────────────
 
 pub async fn gpo_links(

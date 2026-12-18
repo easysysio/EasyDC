@@ -278,6 +278,7 @@ async fn main() {
         .route("/servers/:id/gpo/sysvol", get(handlers::ldap_mgmt::gpo_sysvol))
         .route("/servers/:id/gpo/:guid/edit", post(handlers::ldap_mgmt::gpo_update))
         .route("/servers/:id/gpo/:guid/delete", post(handlers::ldap_mgmt::gpo_delete))
+        .route("/servers/:id/gpo/:guid/repair", post(handlers::ldap_mgmt::gpo_repair))
         .route("/servers/:id/gpo/:guid/links", get(handlers::ldap_mgmt::gpo_links))
         .route("/servers/:id/gpo/:guid/sysvol", get(handlers::ldap_mgmt::gpo_sysvol_full))
         .route("/servers/:id/gpo/:guid/links/add", post(handlers::ldap_mgmt::gpo_link_add))

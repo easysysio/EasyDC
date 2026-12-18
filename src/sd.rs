@@ -402,6 +402,45 @@ impl Descriptor {
         self.control & SE_DACL_PROTECTED != 0
     }
 
+    /// Windows refuses the whole descriptor: an object entry, such as "Apply
+    /// group policy", in an access list marked revision 2, where only plain
+    /// entries may be. `icacls`, `Get-Acl` and GPMC then fail with error 58,
+    /// while Samba serves it and its SDDL looks right. EasyDC 0.6.0 to 0.7.3
+    /// wrote GPO folders this way.
+    pub fn windows_rejects(&self) -> bool {
+        self.acl_revision < ACL_REVISION_DS && self.dacl.iter().any(|a| matches!(a.kind(), 0x05..=0x08 | 0x0B | 0x0C | 0x0F | 0x10))
+    }
+
+    /// A GPO folder's permissions as EasyDC 0.6.0 to 0.7.3 wrote them, from
+    /// the GPO object's: the object entries kept, granting no file rights, in
+    /// a list marked revision 2. Only for tests, to make a folder Windows
+    /// cannot read.
+    #[cfg(test)]
+    pub fn as_written_by_0_6(&self) -> Descriptor {
+        let mut folder = self.for_gpo_folder();
+        folder.dacl.extend(self.dacl.iter().filter(|a| a.kind() == ACCESS_ALLOWED_OBJECT_ACE).map(|a| {
+            let mut bytes = a.bytes.clone();
+            bytes[1] |= OBJECT_INHERIT | CONTAINER_INHERIT;
+            bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
+            Ace { bytes }
+        }));
+        folder
+    }
+
+    /// The same entries in a list Windows reads: marked revision 4, as Samba
+    /// itself writes a list with object entries. Who has which rights does
+    /// not change.
+    pub fn readable_by_windows(&self) -> Descriptor {
+        Descriptor {
+            control: self.control,
+            owner: self.owner.clone(),
+            group: self.group.clone(),
+            sacl: self.sacl.clone(),
+            acl_revision: self.acl_revision.max(ACL_REVISION_DS),
+            dacl: self.dacl.iter().map(|a| Ace { bytes: a.bytes.clone() }).collect(),
+        }
+    }
+
     /// The same owner, group and entries, in any order.
     pub fn same_access(&self, other: &Descriptor) -> bool {
         let sorted = |d: &Descriptor| {
@@ -556,7 +595,37 @@ mod tests {
         assert_eq!(e.iter().map(|x| x.deny).collect::<Vec<_>>(), [false, false, false, true], "in the same order");
         assert!(folder.dacl.iter().all(|a| matches!(a.kind(), ACCESS_ALLOWED_ACE | ACCESS_DENIED_ACE)));
         assert_eq!(folder.acl_revision, ACL_REVISION);
+        assert!(!folder.windows_rejects(), "what EasyDC writes now, Windows reads");
+        assert!(!Descriptor::parse(&raw).unwrap().windows_rejects(), "object entries in a revision 4 list");
         assert!(folder.same_access(&Descriptor::parse(&folder.to_bytes()).unwrap()));
+    }
+
+    /// A GPO folder as EasyDC 0.6.0 left it on a Samba 4.19 DC, from its
+    /// security.NTACL attribute: the "Apply group policy" object entry in a
+    /// list marked revision 2. Windows refused to read it, with error 58.
+    const WRITTEN_BY_0_6: &str = "010004901400000030000000000000004c000000010500000000000515000000ea3543c3393cf21848a213d100020000010500000000000515000000ea3543c3393cf21848a213d1000200000200ec000800000000032400ff011f00010500000000000515000000ea3543c3393cf21848a213d10002000000032400ff011f00010500000000000515000000ea3543c3393cf21848a213d107020000000b1400ff011f0001010000000000030000000000032400ff011f00010500000000000515000000ea3543c3393cf21848a213d10002000000031400ff011f0001010000000000051200000000031400a900120001010000000000050b0000000503280000000000010000008ffdacedb3ffd111b41d00a0c968f93901010000000000050b00000000031400a9001200010100000000000509000000";
+
+    fn from_hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn an_object_entry_in_a_revision_2_list_is_rewritten_for_windows() {
+        let old = Descriptor::parse(&from_hex(WRITTEN_BY_0_6)).unwrap();
+        assert_eq!((old.acl_revision, old.dacl.len()), (ACL_REVISION, 8));
+        assert!(old.dacl_protected());
+        assert!(old.windows_rejects());
+
+        let fixed = old.readable_by_windows();
+        assert_eq!(fixed.acl_revision, ACL_REVISION_DS);
+        assert!(!fixed.windows_rejects());
+        assert!(fixed.same_access(&old), "the same owner, group and entries");
+        assert!(fixed.dacl_protected());
+        let written = Descriptor::parse(&fixed.to_bytes()).unwrap();
+        assert!(!written.windows_rejects() && written.same_access(&old) && written.dacl_protected());
+
+        // Already readable: left as it is.
+        assert_eq!(written.readable_by_windows().acl_revision, ACL_REVISION_DS);
     }
 
     #[test]

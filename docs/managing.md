@@ -376,6 +376,35 @@ even if the link is disabled. If it cannot check for links, it does not delete t
     - EasyDC does not edit policy settings (registry values, scripts). Use the Group Policy
       Management Console for that.
 
+!!! tip "Windows admin tools with Samba"
+    On a Windows computer in the domain, the RSAT tools **Group Policy Management**,
+    **Active Directory Users and Computers** and **DNS** work with Samba, and so do the
+    `GroupPolicy` PowerShell commands, such as `Get-GPO`. The `ActiveDirectory` PowerShell
+    module (`Get-ADUser`, `Get-ADDomain`) does not: it needs Active Directory Web Services,
+    which Samba does not have, and fails with *Unable to find a default server with Active
+    Directory Web Services running*. Tested on Windows 10 with Samba 4.19.
+
+### Permissions Windows cannot read
+
+EasyDC 0.6.0 to 0.7.3 gave each new GPO's folder an access list that Windows refuses to read:
+the "Apply group policy" entry, an *object entry*, in a list marked revision 2, where only
+plain entries may be. Samba stores and serves it, and `samba-tool ntacl get` and
+`sysvolcheck` see nothing wrong. On Windows, though, `icacls`, `Get-Acl` and GPMC's
+**Detect Now** fail with error 58, *The specified server cannot perform the requested
+operation*. Clients still apply the GPO, because they only read its files. GPOs made with
+0.7.4 or later are not affected.
+
+The SYSVOL check finds such a folder on every DC and says so on the GPO, the comparison of
+contents and permissions lists every file and folder affected, and the **SYSVOL on every DC**
+health check warns. Open the GPO and click **Repair permissions**. On each DC that holds the
+folder, EasyDC rewrites every access list in it that Windows refuses, marked revision 4, as
+Samba itself writes a list with object entries. Who has which rights does not change, and
+EasyDC reads each one back to check that the DC kept it. The repair is in the audit log, and
+needs port 445 on each DC and an account that may change permissions in SYSVOL.
+
+`samba-tool ntacl sysvolreset` on each DC fixes it too, but resets the permissions of
+everything in SYSVOL.
+
 ## Organizational Units
 
 Browse the OU tree, **create**, **rename** and **delete** OUs, and **move** users,

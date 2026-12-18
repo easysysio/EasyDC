@@ -7,7 +7,10 @@ All notable changes to this project will be documented in this file.
 ### Added
 - The Replication page and the *Replication partners* health check explain error 1326: the sign-in was refused, because one of the two DCs has a machine password that no longer matches its own copy. That is what happens when SSSD, `realm join` or `adcli` is run on a DC. The guide says how to confirm it, and how a DC was put right.
 
+- Group Policy finds GPO folders whose permissions Windows cannot read, and repairs them. EasyDC 0.6.0 to 0.7.3 put the "Apply group policy" entry, an object entry, in an access list marked revision 2, which Windows refuses: `icacls`, `Get-Acl` and GPMC's **Detect Now** failed with error 58, although clients still applied the GPO. The SYSVOL check now names the DCs where a GPO's folder has such a list, the comparison of contents and permissions lists every file and folder affected, and the *SYSVOL on every DC* health check warns. **Repair permissions** on the GPO rewrites them on every DC that holds the folder, with the same entries, and checks that each DC kept them. Found with a Windows 10 client on LAB.
+
 ### Documentation
+- The guide says which Windows admin tools work with Samba: GPMC, Active Directory Users and Computers, DNS Manager and the `GroupPolicy` PowerShell commands do, and the `ActiveDirectory` PowerShell module does not, because Samba has no Active Directory Web Services.
 - The guide's `sudo-rs` warning for Ubuntu 25.10 and later is now tested: an upgrade from 24.04 switches an existing server to `sudo-rs`, which refuses every rule from the directory, and switching back to the classic sudo with `update-alternatives` brings them back and lasts through a reboot.
 - "Signing in to Linux" now warns, at the top, that its steps are for member servers only. On a Samba DC they give the DC's account a password Samba does not know, and replication stops.
 
