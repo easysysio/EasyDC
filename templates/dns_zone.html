@@ -40,6 +40,7 @@
 </div>
 {% elif nodes | length > 0 %}
 <div class="toolbar">
+    <label for="recordTypeFilter" class="visually-hidden">Record type</label>
     <select id="recordTypeFilter" class="form-select form-select-sm w-auto" aria-label="Record type">
         <option value="">All types</option>
         {% for t in ["A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT"] %}
@@ -48,6 +49,7 @@
     </select>
     <div class="toolbar-search">
         <i class="bi bi-search" aria-hidden="true"></i>
+        <label for="recordSearch" class="visually-hidden">Find a record</label>
         <input type="search" id="recordSearch" class="form-control form-control-sm"
             placeholder="Find a name or value…" aria-label="Find a record">
     </div>
@@ -129,13 +131,13 @@
             <form method="post" action="/servers/{{ server.id }}/dns/{{ zone_name }}/add">
                 <div class="modal-body">
                     <div class="mb-3">
-                        <label class="form-label">Name <span class="text-danger">*</span></label>
+                        <label for="nodeNameInput" class="form-label">Name <span class="text-danger">*</span></label>
                         <input type="text" name="node_name" class="form-control font-monospace"
                             required id="nodeNameInput" placeholder="@ for zone apex, or 'www', 'mail', …">
                         <div class="form-text" id="nodeNameHint">@ for zone apex, or a relative label like <code>www</code></div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Type <span class="text-danger">*</span></label>
+                        <label for="recordTypeSelect" class="form-label">Type <span class="text-danger">*</span></label>
                         <select name="record_type" class="form-select" id="recordTypeSelect" required>
                             <option value="A">A — IPv4 address</option>
                             <option value="AAAA">AAAA — IPv6 address</option>
@@ -148,7 +150,7 @@
                         </select>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Value <span class="text-danger">*</span></label>
+                        <label for="valueInput" class="form-label">Value <span class="text-danger">*</span></label>
                         <input type="text" name="value" class="form-control font-monospace"
                             required id="valueInput" placeholder="192.168.1.1">
                         <div class="form-text" id="valueHint">IPv4 address, e.g. 192.168.1.10</div>
@@ -163,8 +165,8 @@
                     </div>
                     {% endif %}
                     <div class="mb-3">
-                        <label class="form-label">TTL (seconds)</label>
-                        <input type="number" name="ttl" class="form-control"
+                        <label for="recordTtl" class="form-label">TTL (seconds)</label>
+                        <input id="recordTtl" type="number" name="ttl" class="form-control"
                             value="3600" min="60" max="86400">
                     </div>
                 </div>

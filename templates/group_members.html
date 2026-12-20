@@ -46,8 +46,8 @@
             action="/servers/{{ server.id }}/groups/{{ group_name | urlencode_strict }}/members/add"
             class="row g-2 align-items-end">
             <div class="col">
-                <label class="form-label small text-muted mb-1">User, computer or group</label>
-                <input type="text" name="member" class="form-control" required list="memberCandidates"
+                <label for="addMemberMember" class="form-label small text-muted mb-1">User, computer or group</label>
+                <input id="addMemberMember" type="text" name="member" class="form-control" required list="memberCandidates"
                     autocomplete="off" placeholder="Start typing a name">
                 <datalist id="memberCandidates">
                     {% for c in candidates %}<option value="{{ c }}">{% endfor %}
@@ -75,6 +75,7 @@
     <div class="card-header d-flex align-items-center">
         <span class="fw-medium">Current Members</span>
         <span class="badge bg-secondary ms-2">{{ members | length }}</span>
+        <label for="listSearch" class="visually-hidden">Search members</label>
         <input type="search" id="listSearch" class="form-control form-control-sm ms-auto mw-16r"
             placeholder="Search members…" aria-label="Search members">
     </div>

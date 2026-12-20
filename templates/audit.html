@@ -15,8 +15,9 @@
                 {% if failures %}checked{% endif %}>
             <label class="form-check-label small" for="failuresOnly">Failures only</label>
         </div>
+        <label for="auditSearch" class="visually-hidden">Search the audit log</label>
         <div class="input-group input-group-sm w-18r">
-            <input type="search" name="q" value="{{ q }}" class="form-control"
+            <input type="search" id="auditSearch" name="q" value="{{ q }}" class="form-control"
                 placeholder="Search actor, action, target, reason…" aria-label="Search the audit log">
             <button class="btn btn-outline-secondary" type="submit" aria-label="Search"><i class="bi bi-search"></i></button>
         </div>
@@ -124,8 +125,8 @@ document.querySelectorAll('.js-count').forEach(function (el) {
     el.textContent = n('first') + '–' + n('last') + ' of ' + n('total');
 });
 document.querySelectorAll('.ts').forEach(function (el) {
-    const ts = parseInt(el.dataset.ts, 10);
-    if (!isNaN(ts) && ts > 0) {
+    const ts = Number.parseInt(el.dataset.ts, 10);
+    if (!Number.isNaN(ts) && ts > 0) {
         el.textContent = new Date(ts * 1000).toLocaleString();
     }
 });

@@ -19,69 +19,69 @@
                         the default container.{% if not selected %} Pick an OU above the list to create the user there.{% endif %}{% endif %}
                     </p>
                     <div class="mb-3">
-                        <label class="form-label">Username <span class="text-danger">*</span></label>
-                        <input type="text" name="username" class="form-control" required
+                        <label for="addUserUsername" class="form-label">Username <span class="text-danger">*</span></label>
+                        <input id="addUserUsername" type="text" name="username" class="form-control" required
                             placeholder="jdoe">
                         <div class="form-text">Used to log in (sAMAccountName)</div>
                     </div>
                     <div class="row">
                         <div class="col mb-3">
-                            <label class="form-label">First Name</label>
-                            <input type="text" name="first_name" class="form-control" placeholder="John">
+                            <label for="addUserFirstName" class="form-label">First Name</label>
+                            <input id="addUserFirstName" type="text" name="first_name" class="form-control" placeholder="John">
                         </div>
                         <div class="col mb-3">
-                            <label class="form-label">Last Name</label>
-                            <input type="text" name="last_name" class="form-control" placeholder="Doe">
+                            <label for="addUserLastName" class="form-label">Last Name</label>
+                            <input id="addUserLastName" type="text" name="last_name" class="form-control" placeholder="Doe">
                         </div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Email</label>
-                        <input type="email" name="email" class="form-control" placeholder="jdoe@example.com">
+                        <label for="addUserEmail" class="form-label">Email</label>
+                        <input id="addUserEmail" type="email" name="email" class="form-control" placeholder="jdoe@example.com">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Description</label>
-                        <input type="text" name="description" class="form-control" maxlength="1024">
+                        <label for="addUserDescription" class="form-label">Description</label>
+                        <input id="addUserDescription" type="text" name="description" class="form-control" maxlength="1024">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Password <span class="text-danger">*</span></label>
-                        <input type="password" name="password" class="form-control" required>
+                        <label for="addUserPassword" class="form-label">Password <span class="text-danger">*</span></label>
+                        <input id="addUserPassword" type="password" name="password" class="form-control" required>
                         <div class="form-text">Requires LDAPS for password operations</div>
                     </div>
                     <h6 class="text-muted text-uppercase small mt-2 mb-3">Profile</h6>
                     <div class="row">
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Job Title</label>
-                            <input type="text" name="title" class="form-control" maxlength="128">
+                            <label for="addUserTitle" class="form-label">Job Title</label>
+                            <input id="addUserTitle" type="text" name="title" class="form-control" maxlength="128">
                         </div>
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Department</label>
-                            <input type="text" name="department" class="form-control" maxlength="64">
+                            <label for="addUserDepartment" class="form-label">Department</label>
+                            <input id="addUserDepartment" type="text" name="department" class="form-control" maxlength="64">
                         </div>
                     </div>
                     <div class="row">
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Office</label>
-                            <input type="text" name="office" class="form-control" maxlength="128">
+                            <label for="addUserOffice" class="form-label">Office</label>
+                            <input id="addUserOffice" type="text" name="office" class="form-control" maxlength="128">
                         </div>
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Manager</label>
-                            <input type="text" name="manager" class="form-control" list="userDirectory"
+                            <label for="addUserManager" class="form-label">Manager</label>
+                            <input id="addUserManager" type="text" name="manager" class="form-control" list="userDirectory"
                                 placeholder="Username">
                         </div>
                     </div>
                     <div class="row">
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Phone</label>
-                            <input type="tel" name="phone" class="form-control" maxlength="64">
+                            <label for="addUserPhone" class="form-label">Phone</label>
+                            <input id="addUserPhone" type="tel" name="phone" class="form-control" maxlength="64">
                         </div>
                         <div class="col-md-6 mb-3">
-                            <label class="form-label">Mobile</label>
-                            <input type="tel" name="mobile" class="form-control" maxlength="64">
+                            <label for="addUserMobile" class="form-label">Mobile</label>
+                            <input id="addUserMobile" type="tel" name="mobile" class="form-control" maxlength="64">
                         </div>
                     </div>
                     <div class="mb-1">
-                        <label class="form-label">Account Expires</label>
-                        <input type="date" name="expires" class="form-control w-auto">
+                        <label for="addUserExpires" class="form-label">Account Expires</label>
+                        <input id="addUserExpires" type="date" name="expires" class="form-control w-auto">
                         <div class="form-text">
                             Leave blank for never. The account can be used until the end of this day (UTC).
                         </div>

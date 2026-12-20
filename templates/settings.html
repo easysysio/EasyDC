@@ -162,35 +162,35 @@
                         </p>
                         <div class="row g-2 mb-3">
                             <div class="col-sm-5">
-                                <label class="form-label">Domain of</label>
-                                <select name="server_id" class="form-select">
+                                <label for="accountServerId" class="form-label">Domain of</label>
+                                <select id="accountServerId" name="server_id" class="form-select">
                                     {% for srv in servers %}
                                     <option value="{{ srv.id }}">{{ srv.name }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
                             <div class="col-sm-7">
-                                <label class="form-label">Domain username</label>
-                                <input type="text" name="domain_user" class="form-control" maxlength="256"
+                                <label for="accountDomainUser" class="form-label">Domain username</label>
+                                <input id="accountDomainUser" type="text" name="domain_user" class="form-control" maxlength="256"
                                     autocomplete="off" placeholder="jsmith">
                             </div>
                         </div>
                     </div>
                     <div class="js-kind-local">
                     <div class="mb-3">
-                        <label class="form-label">Username</label>
-                        <input type="text" name="username" class="form-control" required maxlength="64"
+                        <label for="accountUsername" class="form-label">Username</label>
+                        <input id="accountUsername" type="text" name="username" class="form-control" required maxlength="64"
                             autocomplete="off">
                     </div>
                     <div class="row g-2 mb-3">
                         <div class="col-sm-6">
-                            <label class="form-label">Password</label>
-                            <input type="password" name="password" class="form-control" required
+                            <label for="accountPassword" class="form-label">Password</label>
+                            <input id="accountPassword" type="password" name="password" class="form-control" required
                                 minlength="{{ min_password_len }}" autocomplete="new-password">
                         </div>
                         <div class="col-sm-6">
-                            <label class="form-label">Confirm</label>
-                            <input type="password" name="confirm_password" class="form-control" required
+                            <label for="accountConfirmPassword" class="form-label">Confirm</label>
+                            <input id="accountConfirmPassword" type="password" name="confirm_password" class="form-control" required
                                 minlength="{{ min_password_len }}" autocomplete="new-password">
                         </div>
                     </div>

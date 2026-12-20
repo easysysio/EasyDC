@@ -23,6 +23,7 @@
     {% if computers | length > 0 %}
     <div class="toolbar-search">
         <i class="bi bi-search" aria-hidden="true"></i>
+        <label for="listSearch" class="visually-hidden">Search computers</label>
         <input type="search" id="listSearch" class="form-control form-control-sm"
             placeholder="Search name, hostname, OS…" aria-label="Search computers">
     </div>
@@ -69,6 +70,7 @@
             <thead class="table-light">
                 <tr>
                     <th class="w-2r">
+                        <label for="selectAll" class="visually-hidden">Select the computers on this page</label>
                         <input type="checkbox" class="form-check-input" id="selectAll"
                             aria-label="Select the computers on this page">
                     </th>
@@ -84,7 +86,7 @@
                 {#- A domain can hold thousands of computers, so each row is kept short. #}
                 {% for computer in computers %}{% set locked = privileged is defined and computer.sam_account in privileged %}
 <tr data-computer="{{ computer.account }}"{% if locked %} data-privileged{% endif %} data-name="{{ computer.name }}" data-dns="{{ computer.dns_hostname }}" data-os="{{ computer.os }}" data-version="{{ computer.os_version }}" data-location="{{ computer.location }}" data-enabled="{{ computer.enabled }}"{% if computer.is_dc %} data-dc="1"{% endif %} data-search="{{ computer.name }} {{ computer.dns_hostname }} {{ computer.os }} {{ computer.os_version }} {{ computer.location }} {% if computer.is_dc %}domain controller{% endif %} {% if computer.enabled %}enabled{% else %}disabled{% endif %}">
-<td>{% if computer.is_dc %}<input type="checkbox" class="form-check-input js-select" value="{{ computer.account }}" disabled title="A domain controller stays as it is" aria-label="{{ computer.name }} is a domain controller and cannot be selected">{% else %}<input type="checkbox" class="form-check-input js-select" value="{{ computer.account }}" aria-label="Select {{ computer.name }}">{% endif %}</td>
+<td><label for="selectComputer{{ loop.index }}" class="visually-hidden">{% if computer.is_dc %}{{ computer.name }} is a domain controller and cannot be selected{% else %}Select {{ computer.name }}{% endif %}</label>{% if computer.is_dc %}<input id="selectComputer{{ loop.index }}" type="checkbox" class="form-check-input js-select" value="{{ computer.account }}" disabled title="A domain controller stays as it is" aria-label="{{ computer.name }} is a domain controller and cannot be selected">{% else %}<input id="selectComputer{{ loop.index }}" type="checkbox" class="form-check-input js-select" value="{{ computer.account }}" aria-label="Select {{ computer.name }}">{% endif %}</td>
 <td><div class="row-name"><span class="avatar" aria-hidden="true"><i class="bi bi-{% if computer.is_dc %}hdd-rack{% else %}pc-display{% endif %}"></i></span><div class="min-w-0"><button type="button" class="row-open js-open-row">{{ computer.name }}</button>{% if computer.is_dc %}<div class="status-badges"><span class="badge bg-primary-subtle text-primary-emphasis">Domain controller</span></div>{% endif %}</div></div></td>
 <td class="d-none d-md-table-cell text-muted small text-break">{{ computer.dns_hostname }}</td>
 <td class="d-none d-lg-table-cell">{% if computer.os %}<span class="small">{{ computer.os }}</span>{% if computer.os_version %}<div class="small text-muted">{{ computer.os_version }}</div>{% endif %}{% else %}<span class="text-muted small">—</span>{% endif %}</td>

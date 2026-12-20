@@ -92,22 +92,22 @@
             <form method="post" action="/servers/new">
                 <div class="modal-body">
                     <div class="mb-3">
-                        <label class="form-label">Server Name</label>
-                        <input type="text" name="name" class="form-control" required placeholder="e.g. DC1">
+                        <label for="addServerName" class="form-label">Server Name</label>
+                        <input id="addServerName" type="text" name="name" class="form-control" required placeholder="e.g. DC1">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">LDAP URL</label>
-                        <input type="text" name="ldap_url" class="form-control" required placeholder="ldaps://dc1.example.com">
+                        <label for="addServerLdapUrl" class="form-label">LDAP URL</label>
+                        <input id="addServerLdapUrl" type="text" name="ldap_url" class="form-control" required placeholder="ldaps://dc1.example.com">
                         <div class="form-text">Use ldaps:// and the DC's name: Samba does not accept passwords over ldap://.</div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Bind DN</label>
-                        <input type="text" name="bind_dn" class="form-control" required
+                        <label for="addServerBindDn" class="form-label">Bind DN</label>
+                        <input id="addServerBindDn" type="text" name="bind_dn" class="form-control" required
                             placeholder="cn=Administrator,cn=Users,dc=example,dc=com">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Bind Password</label>
-                        <input type="password" name="bind_password" class="form-control" required>
+                        <label for="addServerBindPassword" class="form-label">Bind Password</label>
+                        <input id="addServerBindPassword" type="password" name="bind_password" class="form-control" required>
                     </div>
                     <div class="form-check">
                         <input type="checkbox" name="skip_tls" class="form-check-input" id="skipTlsAdd" value="on">
@@ -137,20 +137,20 @@
                 data-url="{{ server.ldap_url }}" data-skip-tls="{% if server.skip_tls %}on{% endif %}">
                 <div class="modal-body">
                     <div class="mb-3">
-                        <label class="form-label">Server Name</label>
-                        <input type="text" name="name" class="form-control" required value="{{ server.name }}">
+                        <label for="editServerName" class="form-label">Server Name</label>
+                        <input id="editServerName" type="text" name="name" class="form-control" required value="{{ server.name }}">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">LDAP URL</label>
-                        <input type="text" name="ldap_url" class="form-control" required value="{{ server.ldap_url }}">
+                        <label for="editServerLdapUrl" class="form-label">LDAP URL</label>
+                        <input id="editServerLdapUrl" type="text" name="ldap_url" class="form-control" required value="{{ server.ldap_url }}">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Bind DN</label>
-                        <input type="text" name="bind_dn" class="form-control" required value="{{ server.bind_dn }}">
+                        <label for="editServerBindDn" class="form-label">Bind DN</label>
+                        <input id="editServerBindDn" type="text" name="bind_dn" class="form-control" required value="{{ server.bind_dn }}">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Bind Password</label>
-                        <input type="password" name="bind_password" class="form-control"
+                        <label for="editServerBindPassword" class="form-label">Bind Password</label>
+                        <input id="editServerBindPassword" type="password" name="bind_password" class="form-control"
                             placeholder="Leave blank to keep current" aria-describedby="bindPasswordHelp{{ server.id }}">
                         <div class="form-text" id="bindPasswordHelp{{ server.id }}">Needed again if you change the LDAP URL or turn on Skip TLS verification.</div>
                     </div>

@@ -35,8 +35,8 @@
                 </div>
                 <div class="card-body">
                     <div class="mb-3">
-                        <label class="form-label">Minimum length</label>
-                        <input type="number" name="min_length" class="form-control" required
+                        <label for="policyMinLength" class="form-label">Minimum length</label>
+                        <input id="policyMinLength" type="number" name="min_length" class="form-control" required
                             min="0" max="255" value="{{ policy.min_length }}">
                         <div class="form-text">0 allows an empty password. Samba's default is 7.</div>
                     </div>
@@ -47,21 +47,21 @@
                         <div class="form-text">Mixed case, digits or symbols, and no part of the username.</div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Remember previous passwords</label>
-                        <input type="number" name="history" class="form-control" required
+                        <label for="policyHistory" class="form-label">Remember previous passwords</label>
+                        <input id="policyHistory" type="number" name="history" class="form-control" required
                             min="0" max="1024" value="{{ policy.history }}">
                         <div class="form-text">0 lets the same password be reused immediately.</div>
                     </div>
                     <div class="row g-2">
                         <div class="col-sm-6">
-                            <label class="form-label">Maximum age (days)</label>
-                            <input type="number" name="max_age_days" class="form-control" required
+                            <label for="policyMaxAgeDays" class="form-label">Maximum age (days)</label>
+                            <input id="policyMaxAgeDays" type="number" name="max_age_days" class="form-control" required
                                 min="0" value="{{ policy.max_age_days }}">
                             <div class="form-text">0 = never expires.</div>
                         </div>
                         <div class="col-sm-6">
-                            <label class="form-label">Minimum age (days)</label>
-                            <input type="number" name="min_age_days" class="form-control" required
+                            <label for="policyMinAgeDays" class="form-label">Minimum age (days)</label>
+                            <input id="policyMinAgeDays" type="number" name="min_age_days" class="form-control" required
                                 min="0" value="{{ policy.min_age_days }}">
                             <div class="form-text">0 = change at any time.</div>
                         </div>
@@ -77,29 +77,29 @@
                 </div>
                 <div class="card-body">
                     <div class="mb-3">
-                        <label class="form-label">Lock after this many bad attempts</label>
-                        <input type="number" name="lockout_threshold" class="form-control" required
+                        <label for="policyLockoutThreshold" class="form-label">Lock after this many bad attempts</label>
+                        <input id="policyLockoutThreshold" type="number" name="lockout_threshold" class="form-control" required
                             min="0" max="999" value="{{ policy.lockout_threshold }}">
                         <div class="form-text">0 disables lockout, so password guessing is unlimited.</div>
                     </div>
                     <div class="row g-2 mb-3">
                         <div class="col-sm-6">
-                            <label class="form-label">Lockout duration (minutes)</label>
-                            <input type="number" name="lockout_minutes" class="form-control" required
+                            <label for="policyLockoutMinutes" class="form-label">Lockout duration (minutes)</label>
+                            <input id="policyLockoutMinutes" type="number" name="lockout_minutes" class="form-control" required
                                 min="0" value="{{ policy.lockout_minutes }}">
                             <div class="form-text">0 = until an administrator unlocks.</div>
                         </div>
                         <div class="col-sm-6">
-                            <label class="form-label">Attempt window (minutes)</label>
-                            <input type="number" name="observation_minutes" class="form-control" required
+                            <label for="policyObservationMinutes" class="form-label">Attempt window (minutes)</label>
+                            <input id="policyObservationMinutes" type="number" name="observation_minutes" class="form-control" required
                                 min="0" value="{{ policy.observation_minutes }}">
                             <div class="form-text">Must not exceed the lockout duration; at least 1 when lockout is on.</div>
                         </div>
                     </div>
                     <hr>
                     <div class="mb-1">
-                        <label class="form-label">Machine accounts a user may join</label>
-                        <input type="number" name="machine_account_quota" class="form-control" required
+                        <label for="policyMachineAccountQuota" class="form-label">Machine accounts a user may join</label>
+                        <input id="policyMachineAccountQuota" type="number" name="machine_account_quota" class="form-control" required
                             min="0" value="{{ policy.machine_account_quota }}">
                         <div class="form-text">
                             <code>ms-DS-MachineAccountQuota</code>. The default of 10 lets any
@@ -152,7 +152,8 @@
         <form method="get" action="/servers/{{ server.id }}/policy" class="row g-2 align-items-center">
             <div class="col-auto small text-muted">Which policy applies to</div>
             <div class="col-auto">
-                <input type="text" name="check" class="form-control form-control-sm" list="psoCandidates"
+                <label for="policyCheckUser" class="visually-hidden">Username to check</label>
+                <input type="text" id="policyCheckUser" name="check" class="form-control form-control-sm" list="psoCandidates"
                     placeholder="username" value="{{ check_user | default(value="") }}" required>
             </div>
             <div class="col-auto">
@@ -228,7 +229,8 @@
         <form method="post" action="/servers/{{ server.id }}/policy/pso/{{ pso.name | urlencode_strict }}/apply"
             class="row g-2" data-needs="password_policies">
             <div class="col-auto">
-                <input type="text" name="target" class="form-control form-control-sm" list="psoCandidates"
+                <label for="policyAppliesTo" class="visually-hidden">User or global group</label>
+                <input type="text" id="policyAppliesTo" name="target" class="form-control form-control-sm" list="psoCandidates"
                     placeholder="User or global group" required autocomplete="off">
             </div>
             <div class="col-auto">

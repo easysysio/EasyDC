@@ -48,62 +48,62 @@
                     <div class="panel-section">
                         <div class="row">
                             <div class="col mb-3">
-                                <label class="form-label">First Name</label>
-                                <input type="text" name="first_name" class="form-control">
+                                <label for="userPanelFirstName" class="form-label">First Name</label>
+                                <input id="userPanelFirstName" type="text" name="first_name" class="form-control">
                             </div>
                             <div class="col mb-3">
-                                <label class="form-label">Last Name</label>
-                                <input type="text" name="last_name" class="form-control">
+                                <label for="userPanelLastName" class="form-label">Last Name</label>
+                                <input id="userPanelLastName" type="text" name="last_name" class="form-control">
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Email</label>
-                            <input type="email" name="email" class="form-control">
+                            <label for="userPanelEmail" class="form-label">Email</label>
+                            <input id="userPanelEmail" type="email" name="email" class="form-control">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Description</label>
-                            <input type="text" name="description" class="form-control" maxlength="1024">
+                            <label for="userPanelDescription" class="form-label">Description</label>
+                            <input id="userPanelDescription" type="text" name="description" class="form-control" maxlength="1024">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">New Password</label>
-                            <input type="password" name="password" class="form-control"
+                            <label for="userPanelPassword" class="form-label">New Password</label>
+                            <input id="userPanelPassword" type="password" name="password" class="form-control"
                                 placeholder="Leave blank to keep current">
                         </div>
                         <h6 class="text-muted text-uppercase small mt-2 mb-3">Profile</h6>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Job Title</label>
-                                <input type="text" name="title" class="form-control" maxlength="128">
+                                <label for="userPanelTitle" class="form-label">Job Title</label>
+                                <input id="userPanelTitle" type="text" name="title" class="form-control" maxlength="128">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Department</label>
-                                <input type="text" name="department" class="form-control" maxlength="64">
+                                <label for="userPanelDepartment" class="form-label">Department</label>
+                                <input id="userPanelDepartment" type="text" name="department" class="form-control" maxlength="64">
                             </div>
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Office</label>
-                                <input type="text" name="office" class="form-control" maxlength="128">
+                                <label for="userPanelOffice" class="form-label">Office</label>
+                                <input id="userPanelOffice" type="text" name="office" class="form-control" maxlength="128">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Manager</label>
-                                <input type="text" name="manager" class="form-control" list="userDirectory"
+                                <label for="userPanelManager" class="form-label">Manager</label>
+                                <input id="userPanelManager" type="text" name="manager" class="form-control" list="userDirectory"
                                     placeholder="Username">
                             </div>
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Phone</label>
-                                <input type="tel" name="phone" class="form-control" maxlength="64">
+                                <label for="userPanelPhone" class="form-label">Phone</label>
+                                <input id="userPanelPhone" type="tel" name="phone" class="form-control" maxlength="64">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Mobile</label>
-                                <input type="tel" name="mobile" class="form-control" maxlength="64">
+                                <label for="userPanelMobile" class="form-label">Mobile</label>
+                                <input id="userPanelMobile" type="tel" name="mobile" class="form-control" maxlength="64">
                             </div>
                         </div>
                         <div class="mb-1">
-                            <label class="form-label">Account Expires</label>
-                            <input type="date" name="expires" class="form-control w-auto">
+                            <label for="userPanelExpires" class="form-label">Account Expires</label>
+                            <input id="userPanelExpires" type="date" name="expires" class="form-control w-auto">
                             <div class="form-text">
                                 Leave blank for never. The account can be used until the end of this day (UTC).
                             </div>
@@ -224,8 +224,8 @@
             <form method="post" data-path="reset-password">
                 <div class="modal-body">
                     <div class="mb-3">
-                        <label class="form-label">New Password <span class="text-danger">*</span></label>
-                        <input type="password" name="password" class="form-control" required>
+                        <label for="resetPassword" class="form-label">New Password <span class="text-danger">*</span></label>
+                        <input id="resetPassword" type="password" name="password" class="form-control" required>
                         <div class="form-text">Requires LDAPS for password operations</div>
                     </div>
                     <div class="form-check">

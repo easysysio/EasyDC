@@ -13,7 +13,8 @@
                 </p>
                 <div class="mb-3">
                     <label class="form-label" for="certPem">Certificate</label>
-                    <input type="file" class="form-control form-control-sm mb-2 js-pem-file" data-target="certPem"
+                    <label for="certPemFile" class="visually-hidden">Choose the certificate file</label>
+                    <input type="file" id="certPemFile" class="form-control form-control-sm mb-2 js-pem-file" data-target="certPem"
                         accept=".pem,.crt,.cer,.txt" aria-label="Choose the certificate file">
                     <textarea class="form-control font-monospace small" id="certPem" name="cert" rows="6" required
                         spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
@@ -21,7 +22,8 @@
                 </div>
                 <div class="mb-0">
                     <label class="form-label" for="keyPem">Private key</label>
-                    <input type="file" class="form-control form-control-sm mb-2 js-pem-file" data-target="keyPem"
+                    <label for="keyPemFile" class="visually-hidden">Choose the private key file</label>
+                    <input type="file" id="keyPemFile" class="form-control form-control-sm mb-2 js-pem-file" data-target="keyPem"
                         accept=".pem,.key,.txt" aria-label="Choose the private key file">
                     <textarea class="form-control font-monospace small" id="keyPem" name="key" rows="6" required
                         spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>

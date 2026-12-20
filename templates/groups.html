@@ -25,6 +25,7 @@
     {% if groups | length > 0 %}
     <div class="toolbar-search">
         <i class="bi bi-search" aria-hidden="true"></i>
+        <label for="listSearch" class="visually-hidden">Search groups</label>
         <input type="search" id="listSearch" class="form-control form-control-sm"
             placeholder="Search name, description, type…" aria-label="Search groups">
     </div>
@@ -124,18 +125,18 @@
                         the default container.{% if not selected %} Pick an OU above the list to create the group there.{% endif %}{% endif %}
                     </p>
                     <div class="mb-3">
-                        <label class="form-label">Group Name <span class="text-danger">*</span></label>
-                        <input type="text" name="name" class="form-control" required
+                        <label for="newGroupName" class="form-label">Group Name <span class="text-danger">*</span></label>
+                        <input id="newGroupName" type="text" name="name" class="form-control" required
                             placeholder="e.g. Domain Admins">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Description</label>
-                        <input type="text" name="description" class="form-control"
+                        <label for="newGroupDescription" class="form-label">Description</label>
+                        <input id="newGroupDescription" type="text" name="description" class="form-control"
                             placeholder="Optional description">
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Group Type <span class="text-danger">*</span></label>
-                        <select name="group_type" class="form-select" required>
+                        <label for="newGroupGroupType" class="form-label">Group Type <span class="text-danger">*</span></label>
+                        <select id="newGroupGroupType" name="group_type" class="form-select" required>
                             <option value="-2147483646" selected>Global Security</option>
                             <option value="-2147483644">Domain Local Security</option>
                             <option value="-2147483640">Universal Security</option>

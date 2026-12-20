@@ -52,6 +52,7 @@
                     </form>
                     {% endif %}
                     {% if table.rows | length > 0 %}
+                    <label for="reportSearch" class="visually-hidden">Filter this report</label>
                     <input type="search" id="reportSearch" class="form-control form-control-sm ms-md-auto mw-16r"
                         placeholder="Filter this report" aria-label="Filter this report">
                     {% endif %}

@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Every form field has a label tied to it, so a screen reader names it and a click on the label puts the cursor in the field. Search boxes, "select all" and row checkboxes, and the file pickers for an HTTPS certificate got a label that is read aloud but not shown, and two fields on the Password policy page that had none at all are now named. The sign-in, first-run and two-factor pages no longer move the cursor on their own (`autofocus`), and the page scripts use `Number.parseInt` and `Number.isNaN`. These were SonarCloud's findings.
+
 ## [0.9.2] - 2026-12-18
 
 ### Added

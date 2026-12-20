@@ -72,6 +72,7 @@ systemctl start samba-ad-dc</code></pre>
 <div class="card shadow-sm">
     <div class="card-header bg-white d-flex justify-content-between align-items-center gap-2">
         <span class="small text-muted">{{ rules | length }} rule{% if rules | length != 1 %}s{% endif %}</span>
+        <label for="sudoSearch" class="visually-hidden">Filter rules</label>
         <input type="search" id="sudoSearch" class="form-control form-control-sm mw-18r" placeholder="Filter rules" aria-label="Filter rules">
     </div>
     <div class="table-responsive">
@@ -173,8 +174,9 @@ systemctl start samba-ad-dc</code></pre>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label" for="ruleUsers">Who</label>
+                        <label for="ruleUsersPick" class="visually-hidden">User or group to add</label>
                         <div class="input-group input-group-sm mb-1">
-                            <input type="text" class="form-control js-pick" list="sudoWho" placeholder="A user, or %group" aria-label="User or group to add" autocomplete="off">
+                            <input type="text" id="ruleUsersPick" class="form-control js-pick" list="sudoWho" placeholder="A user, or %group" aria-label="User or group to add" autocomplete="off">
                             <button type="button" class="btn btn-outline-secondary js-add" data-to="ruleUsers">Add</button>
                         </div>
                         <textarea id="ruleUsers" name="users" class="form-control font-monospace" rows="4" spellcheck="false" placeholder="alice&#10;%linux-admins">{% if form %}{{ form.users }}{% endif %}</textarea>
@@ -182,8 +184,9 @@ systemctl start samba-ad-dc</code></pre>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label" for="ruleHosts">On which servers</label>
+                        <label for="ruleHostsPick" class="visually-hidden">Server to add</label>
                         <div class="input-group input-group-sm mb-1">
-                            <input type="text" class="form-control js-pick" list="sudoHosts" placeholder="A computer, or ALL" aria-label="Server to add" autocomplete="off">
+                            <input type="text" id="ruleHostsPick" class="form-control js-pick" list="sudoHosts" placeholder="A computer, or ALL" aria-label="Server to add" autocomplete="off">
                             <button type="button" class="btn btn-outline-secondary js-add" data-to="ruleHosts">Add</button>
                         </div>
                         <textarea id="ruleHosts" name="hosts" class="form-control font-monospace" rows="4" spellcheck="false" placeholder="ALL">{% if form %}{{ form.hosts }}{% else %}ALL{% endif %}</textarea>

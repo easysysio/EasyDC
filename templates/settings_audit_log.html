@@ -77,10 +77,10 @@
     const field = document.getElementById('auditFilesField');
     const chosen = select => select.options[select.selectedIndex];
     function update() {
-        const days = parseInt(keep.value, 10);
+        const days = Number.parseInt(keep.value, 10);
         field.classList.toggle('d-none', days === 0);
         [...files.options].forEach(o => {
-            const d = parseInt(o.value, 10);
+            const d = Number.parseInt(o.value, 10);
             o.disabled = days > 0 && d > 0 && d <= days;
         });
         if (chosen(files).disabled) files.value = '0';
@@ -89,8 +89,8 @@
     update();
     form.addEventListener('submit', function (e) {
         if (keep.value === '0') return;
-        const older = parseInt(chosen(keep).dataset.older, 10);
-        const expired = parseInt(chosen(files).dataset.expired, 10);
+        const older = Number.parseInt(chosen(keep).dataset.older, 10);
+        const expired = Number.parseInt(chosen(files).dataset.expired, 10);
         const says = [];
         if (older > 0) {
             says.push(files.value === '-1'

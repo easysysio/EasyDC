@@ -18,17 +18,17 @@
                 {% endif %}
                 <form method="post" action="/setup">
                     <div class="mb-3">
-                        <label class="form-label fw-medium">Username</label>
-                        <input type="text" name="username" class="form-control" required autofocus>
+                        <label for="setupUsername" class="form-label fw-medium">Username</label>
+                        <input id="setupUsername" type="text" name="username" class="form-control" required>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label fw-medium">Password</label>
-                        <input type="password" name="password" class="form-control" required minlength="8">
+                        <label for="setupPassword" class="form-label fw-medium">Password</label>
+                        <input id="setupPassword" type="password" name="password" class="form-control" required minlength="8">
                         <div class="form-text">Minimum 8 characters</div>
                     </div>
                     <div class="mb-4">
-                        <label class="form-label fw-medium">Confirm Password</label>
-                        <input type="password" name="confirm_password" class="form-control" required>
+                        <label for="setupConfirmPassword" class="form-label fw-medium">Confirm Password</label>
+                        <input id="setupConfirmPassword" type="password" name="confirm_password" class="form-control" required>
                     </div>
                     <button type="submit" class="btn btn-primary w-100">
                         <i class="bi bi-check-circle me-1"></i> Create Account

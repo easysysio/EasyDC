@@ -92,8 +92,8 @@
             <form method="post" action="/servers/{{ server.id }}/gpo/{{ guid }}/links/add">
                 <div class="modal-body">
                     <div class="mb-3">
-                        <label class="form-label">Target OU / Container <span class="text-danger">*</span></label>
-                        <select name="ou_dn" class="form-select" required>
+                        <label for="linkOuDn" class="form-label">Target OU / Container <span class="text-danger">*</span></label>
+                        <select id="linkOuDn" name="ou_dn" class="form-select" required>
                             {% for ou in ous %}
                             <option value="{{ ou.dn }}">{{ ou.name }}</option>
                             {% endfor %}

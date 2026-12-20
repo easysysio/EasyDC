@@ -28,6 +28,7 @@
 <div class="card shadow-sm">
     <div class="card-header bg-white d-flex justify-content-between align-items-center gap-2">
         <span class="small text-muted">{{ rows | length }} SPN{% if rows | length != 1 %}s{% endif %}</span>
+        <label for="spnSearch" class="visually-hidden">Filter by SPN or account</label>
         <input type="search" id="spnSearch" class="form-control form-control-sm mw-18r"
             placeholder="Filter by SPN or account" aria-label="Filter by SPN or account">
     </div>
