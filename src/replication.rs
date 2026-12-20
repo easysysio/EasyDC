@@ -97,7 +97,10 @@ pub fn decode_reps_from(b: &[u8]) -> Result<RepsFrom, String> {
 pub fn error_text(code: u32) -> &'static str {
     match code {
         0 => "success",
+        2 => "the partner could not be found by name: this DC's DNS servers are probably not the domain's DCs",
         5 => "access denied",
+        64 => "the connection to the partner was dropped during replication, as when Samba restarts there or the \
+               network drops for a moment; it usually clears on the next attempt",
         1225 => "the partner refused the connection: Samba may be stopped there",
         1256 => "the remote system is not available",
         1326 => "the sign-in was refused: one of the two DCs has a machine password that no longer matches its own copy, \
@@ -500,6 +503,15 @@ mod tests {
         let (r, now) = link(2, 1326, Some(540), 0);
         let note = assess(&r, now).1;
         assert!(note.contains("sign-in was refused") && note.contains("SSSD, realm join or adcli") && note.contains("(error 1326)"), "{note}");
+        // What testdc2 showed while Proxmox gave it the production DCs as its DNS servers.
+        let (r, now) = link(607, 2, Some(4 * 86_400), 0);
+        let (status, note) = assess(&r, now);
+        assert_eq!(status, "fail");
+        assert!(note.contains("could not be found by name") && note.contains("DNS servers") && note.contains("(error 2)"), "{note}");
+        // What DC2 showed once, for one attempt, on hakim.family.
+        let (r, now) = link(1, 64, Some(240), 0);
+        let note = assess(&r, now).1;
+        assert!(note.contains("connection to the partner was dropped") && note.contains("next attempt") && note.contains("(error 64)"), "{note}");
         // What testdc showed while testdc2's Samba was stopped.
         let (r, now) = link(1, 1225, Some(120), 0);
         assert_eq!(

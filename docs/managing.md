@@ -675,6 +675,43 @@ they delete the DC's own computer account.
        `/etc/krb5.keytab` aside, and put Samba's Kerberos settings back with
        `cp /var/lib/samba/private/krb5.conf /etc/krb5.conf`.
 
+### Error 2: the partner cannot be found by name
+
+*The partner could not be found by name (error 2)*, Samba's `WERR_FILE_NOT_FOUND`, on every
+partition from one partner, usually means the DC cannot look the partner up in DNS. DCs reach
+each other by a name made from the partner's GUID, such as
+`0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0._msdcs.example.com`, which only the domain's own DNS
+knows. A DC whose DNS servers are something else, such as a router or another domain's DCs,
+fails this way in both directions, while everything else on it seems to work.
+
+On the DC whose links fail:
+
+```bash
+cat /etc/resolv.conf
+getent hosts 0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0._msdcs.example.com
+```
+
+Use the partner's GUID, from `samba-tool drs showrepl` (*DSA object GUID*). If the
+nameservers are not the domain's DCs, or `getent` prints nothing, list the DC itself first and
+another DC second. On a Proxmox container, a block between `# --- BEGIN PVE ---` and
+`# --- END PVE ---` is written by Proxmox from the container's DNS setting and would come back,
+so change it there, on the Proxmox host:
+
+```bash
+pct set <container ID> --nameserver "<this DC's address> <another DC's address>" --searchdomain example.com
+```
+
+Replication retries by itself and catches up within minutes. A DC that was cut off for days
+is fine, as long as it is less than the tombstone lifetime (180 days).
+
+### Error 64: the connection was dropped
+
+*The connection to the partner was dropped (error 64)*, after one or two attempts, means the
+partner went away in the middle of a replication: Samba restarted there, or the network
+dropped for a moment. It clears by itself on the next attempt, within a few minutes. If the
+count keeps rising, check that Samba is running on the partner and that the network between
+the two is steady.
+
 ## Sites and subnets
 
 A **site** is a place with a fast network, such as an office. A computer finds its site
