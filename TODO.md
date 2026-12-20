@@ -69,8 +69,11 @@ site with only Linux may not have.
   old password for LDAP sign-ins for 60 minutes (`old password allowed period`), though not as
   the old password of a new change. Self-service sign-in must not take a successful sign-in to
   mean the password is current. Decide how sessions and the docs handle that hour.
-- **The same DC took the new password at once.** testdc2 could not be compared: it had
-  replicated nothing from testdc since 2026-12-18 15:53 UTC. Repeat after fixing that.
+- **The same DC takes the new password at once; another DC about 6 seconds later.** Until
+  then, the other DC answers the new password with `data 52e`, a wrong password, and still
+  takes the old one, for the hour above. So sign in and change on the same DC. Whether those
+  failed tries count towards the lockout on the other DC is not tested: Samba keeps no count
+  when there is no lockout limit.
 
 ### The site
 
