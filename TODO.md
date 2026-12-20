@@ -40,6 +40,38 @@ site with only Linux may not have.
 - **A new password that has not replicated yet.** Use the same DC to change the password and
   to check it afterwards.
 
+### What LAB showed (Samba 4.19.5, 2026-12-20)
+
+- **The limited account needs only the four field writes.** A password change with the old
+  password uses the *Change Password* right, which AD gives to Everyone, so it needs no
+  delegation. It was refused a reset (`unicodePwd` without the old one) and `pwdLastSet`.
+- **Reading the policy needs nothing extra.** Any signed-in account, the limited one and the user
+  included, can read `msDS-ResultantPSO`, that PSO's settings, the domain's policy,
+  `badPwdCount`, `lockoutTime`, `msDS-User-Account-Control-Computed` and
+  `msDS-UserPasswordExpiryTimeComputed`. Windows lets only admins read PSOs, so do not count on
+  this outside Samba.
+- **Every account can write its own phone number** with no delegation, through AD's default
+  SELF rights on *Personal Information*. Check which of the four fields that covers.
+- **Samba enforces the rules on a change.** A reused password (history), one changed too soon
+  (minimum age) and one too short all come back as rc 19, `0000052D`, with the reason in the
+  text.
+- **A wrong old password counts towards the lockout.** Three wrong changes sent by the limited
+  account locked the user (rc 19, `00000056` each time). A change with the right old password
+  while locked gives `00000775`, and a sign-in gives `data 775`. So anyone who can reach the
+  page can lock an account out unless EasyDC stops first.
+- **"Must change" is only reported with the right password.** With `pwdLastSet` 0, a sign-in
+  with the right password gives `data 773` and a wrong one `data 52e`. The limited account can
+  then change it with the old password.
+- **Expired: not tested yet.** Samba ignores a maximum age under one day, so it cannot be
+  forced quickly. `sstest-bob`'s password expires on 2026-12-21 at 15:34 UTC, through the PSO
+  `sstest-bob-expiry-pso`; test then, and delete the PSO.
+- **The old password keeps working for an hour.** After a change or a reset, Samba accepts the
+  old password for LDAP sign-ins for 60 minutes (`old password allowed period`), though not as
+  the old password of a new change. Self-service sign-in must not take a successful sign-in to
+  mean the password is current. Decide how sessions and the docs handle that hour.
+- **The same DC took the new password at once.** testdc2 could not be compared: it had
+  replicated nothing from testdc since 2026-12-18 15:53 UTC. Repeat after fixing that.
+
 ### The site
 
 - **Its own port, 4000**, serving only self-service pages, so a firewall can let users reach it
