@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.9.4] - 2026-12-20
 
 ### Added
 - The Replication page and the *Replication partners* health check explain two more errors. Error 2: the partner could not be found by name, because the DC's DNS servers are not the domain's DCs, as on a Proxmox container whose DNS setting points elsewhere. Error 64: the connection was dropped, as when Samba restarts on the partner, which clears on the next attempt. The guide says how to check and fix each.
