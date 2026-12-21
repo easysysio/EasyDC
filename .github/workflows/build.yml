@@ -9,6 +9,10 @@
 #
 # Coverage comes from the unit tests (cargo test) run under cargo-llvm-cov.
 # The tests against a real Samba DC, in ci.yml, are not counted.
+#
+# Each scan carries the version in Cargo.toml. With New Code set to "Previous
+# version" in SonarQube Cloud, the quality gate judges what changed since the
+# last version bump, so each release starts a new baseline.
 name: SonarQube Cloud
 
 on:
@@ -58,7 +62,19 @@ jobs:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
+      - name: Version from Cargo.toml
+        id: version
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Could not read a version from Cargo.toml (got '${version}')"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: SonarQube scan
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: -Dsonar.projectVersion=${{ steps.version.outputs.version }}
