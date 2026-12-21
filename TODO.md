@@ -62,9 +62,13 @@ site with only Linux may not have.
 - **"Must change" is only reported with the right password.** With `pwdLastSet` 0, a sign-in
   with the right password gives `data 773` and a wrong one `data 52e`. The limited account can
   then change it with the old password.
-- **Expired: not tested yet.** Samba ignores a maximum age under one day, so it cannot be
-  forced quickly. `sstest-bob`'s password expires on 2026-12-21 at 15:34 UTC, through the PSO
-  `sstest-bob-expiry-pso`; test then, and delete the PSO.
+- **"Expired" is also only reported with the right password.** Tested on 2026-12-21 with a
+  PSO of one day and one minute, since Samba ignores a maximum age under one day.
+  `msDS-User-Account-Control-Computed` shows 8388608 (password expired). A sign-in with the
+  right password gives `data 532` on both DCs, and a wrong one `data 52e`. The limited account
+  can change it with the old password; a wrong old password gives rc 19 `00000056`, as before.
+  After the change the flag clears and the expired old password still signs in, for the hour
+  below.
 - **The old password keeps working for an hour.** After a change or a reset, Samba accepts the
   old password for LDAP sign-ins for 60 minutes (`old password allowed period`), though not as
   the old password of a new change. Self-service sign-in must not take a successful sign-in to
