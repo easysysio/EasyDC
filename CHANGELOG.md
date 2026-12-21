@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.9.5] - 2026-12-22
 
 ### Changed
 - A release no longer runs all of CI a second time. CI already ran on the push of the tagged commit to main, so the release checks that it passed, waiting for it if it is still running, and then builds. A release takes about half as long.
