@@ -100,6 +100,24 @@ fn is_copy(name: &str) -> bool {
 /// Copy the whole database with SQLite, so the copy is consistent even if a
 /// write was under way, into a file only EasyDC's account can read.
 async fn copy_database(pool: &SqlitePool, dir: &Path, ts: i64) -> Result<PathBuf, String> {
+    let folder = dir.to_path_buf();
+    let path = tokio::task::spawn_blocking(move || new_copy_file(&folder, ts))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let target = path.to_str().ok_or("the folder's name is not valid UTF-8")?.to_string();
+    if let Err(e) = sqlx::query("VACUUM INTO ?").bind(&target).execute(pool).await {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e.to_string());
+    }
+    let folder = dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || remove_old_copies(&folder, KEEP)).await;
+    Ok(path)
+}
+
+/// Make the private folder, and in it the empty private file the copy goes
+/// into. Blocking, so it runs off the async threads.
+fn new_copy_file(dir: &Path, ts: i64) -> Result<PathBuf, String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -115,26 +133,18 @@ async fn copy_database(pool: &SqlitePool, dir: &Path, ts: i64) -> Result<PathBuf
     // SQLite writes into an empty file that already exists, so make it private
     // first. A second start in the same second gets its own name.
     let mut n = 1;
-    let path = loop {
+    loop {
         let path = dir.join(copy_name(ts, n));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         match options.open(&path) {
-            Ok(_) => break path,
+            Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
             Err(e) => return Err(e.to_string()),
         }
-    };
-
-    let target = path.to_str().ok_or("the folder's name is not valid UTF-8")?.to_string();
-    if let Err(e) = sqlx::query("VACUUM INTO ?").bind(&target).execute(pool).await {
-        let _ = fs::remove_file(&path);
-        return Err(e.to_string());
     }
-    remove_old_copies(dir, KEEP);
-    Ok(path)
 }
 
 /// Keep the newest `keep` copies. Anything else in the folder is left alone.

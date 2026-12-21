@@ -344,20 +344,35 @@ pub async fn rotate(pool: &SqlitePool, dir: &Path, now: i64) -> Rotated {
         done.error = Some(e);
     }
     if r.file_days > 0 {
-        let cutoff = today - r.file_days * DAY;
-        match list_files(dir) {
-            Ok(files) => {
-                for f in files.iter().filter(|f| f.day < cutoff) {
-                    match fs::remove_file(dir.join(&f.name)) {
-                        Ok(()) => done.files_deleted += 1,
-                        Err(e) => done.error = done.error.take().or(Some(format!("Could not delete {}: {e}", f.name))),
-                    }
+        let (folder, cutoff) = (dir.to_path_buf(), today - r.file_days * DAY);
+        match tokio::task::spawn_blocking(move || delete_old_files(&folder, cutoff)).await {
+            Ok((deleted, error)) => {
+                done.files_deleted += deleted;
+                if let Some(e) = error {
+                    done.error = done.error.take().or(Some(e));
                 }
             }
-            Err(e) => done.error = done.error.take().or(Some(e)),
+            Err(e) => done.error = done.error.take().or(Some(format!("Could not delete old files: {e}"))),
         }
     }
     done
+}
+
+/// Delete the files of the days before `cutoff`: how many went, and the first
+/// error. Blocking, so it runs off the async threads.
+fn delete_old_files(dir: &Path, cutoff: i64) -> (u64, Option<String>) {
+    let files = match list_files(dir) {
+        Ok(files) => files,
+        Err(e) => return (0, Some(e)),
+    };
+    let (mut deleted, mut error) = (0, None);
+    for f in files.iter().filter(|f| f.day < cutoff) {
+        match fs::remove_file(dir.join(&f.name)) {
+            Ok(()) => deleted += 1,
+            Err(e) => error = error.or(Some(format!("Could not delete {}: {e}", f.name))),
+        }
+    }
+    (deleted, error)
 }
 
 /// Write what a rotation did to the audit log.

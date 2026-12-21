@@ -56,7 +56,7 @@
     // ── functional level, read after the page so a DC that is down cannot hold it up ──
     document.querySelectorAll('.js-server-level').forEach(function (el) {
         fetch(el.dataset.url, { headers: { Accept: 'application/json' } })
-            .then(r => r.ok ? r.json() : Promise.reject())
+            .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
             .then(l => {
                 el.textContent = el.dataset.short !== undefined ? l.text.replace('Functional level', 'Level') : l.text;
                 el.title = l.title;
@@ -76,7 +76,7 @@
             if (loaded) return;
             loaded = true;
             fetch('/servers/switcher', { headers: { Accept: 'application/json' } })
-                .then(r => r.ok ? r.json() : Promise.reject())
+                .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
                 .then(function (servers) {
                     const items = servers.map(function (s) {
                         const li = document.createElement('li');
@@ -190,7 +190,7 @@
         show([], 'Searching…');
         timer = setTimeout(function () {
             fetch('/servers/' + serverId + '/find?q=' + encodeURIComponent(q), { headers: { Accept: 'application/json' } })
-                .then(r => r.ok ? r.json() : Promise.reject())
+                .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
                 .then(found => { if (turn === asked) show(found); })
                 .catch(() => { if (turn === asked) show([], 'Could not search this server.'); });
         }, 200);
