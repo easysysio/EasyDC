@@ -26,12 +26,47 @@ permissions:
   contents: read
 
 jobs:
-  # All of CI, the same workflow every push runs: tests, clippy, the Samba
-  # DCs, the Docker build, the audit and the docs. A tag on a commit that
-  # fails any of it must not produce packages.
+  # CI (ci.yml: tests, clippy, the Samba DCs, the Docker build, the audit and
+  # the docs) already ran when this commit was pushed to main, so it is not
+  # run again: this checks that it passed. A tag pushed right after its commit
+  # waits for that run. A commit whose CI failed, was cancelled or never ran,
+  # because it is not on main, produces no packages.
   ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
+    name: CI passed on this commit
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for CI on this commit and check it passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&branch=main&per_page=1"
+          # Up to 30 minutes; a run that has not started yet gets 5 of them.
+          for i in $(seq 1 60); do
+            run=$(gh api "$url" --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"')
+            if [ -z "$run" ]; then
+              if [ "$i" -ge 10 ]; then
+                echo "::error::CI never ran on ${GITHUB_SHA} as a push to main. Push the commit to main, let CI pass, then tag it."
+                exit 1
+              fi
+              echo "No CI run on ${GITHUB_SHA} yet; waiting."
+            else
+              read -r status conclusion link <<< "$run"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "CI passed on ${GITHUB_SHA}: ${link}"
+                  exit 0
+                fi
+                echo "::error::CI on ${GITHUB_SHA} ended in '${conclusion}': ${link}. Fix it, or re-run it there, then re-run this release."
+                exit 1
+              fi
+              echo "CI on ${GITHUB_SHA} is ${status}: ${link}"
+            fi
+            sleep 30
+          done
+          echo "::error::CI on ${GITHUB_SHA} did not finish within 30 minutes."
+          exit 1
 
   build:
     name: Build ${{ matrix.arch }} packages

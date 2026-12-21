@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- A release no longer runs all of CI a second time. CI already ran on the push of the tagged commit to main, so the release checks that it passed, waiting for it if it is still running, and then builds. A release takes about half as long.
+
 ### Fixed
 - On a user's details panel, the *Job Title* label points at its field again. Since 0.9.3 it shared an id with the panel's heading, so a click on it did not reach the field and a screen reader did not name the field.
 - The details panels' headings and the Sites page's edit dialogs have text before the page fills in the name, and the table of areas in an account's permissions has headers a screen reader reads. The page scripts reject a failed request with an `Error`. The copy of the database before an upgrade and the deletion of old audit files no longer hold up the server while they touch the disk. These were SonarCloud's findings.

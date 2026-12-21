@@ -2,8 +2,8 @@
 # tests, clippy, the packaging script's tests, the tests against a real Samba
 # DC, a Docker build, a dependency audit and a strict docs build — so a
 # regression is found when it is pushed, not when a release is tagged.
-# release.yml runs this same workflow before it builds anything, so the two
-# cannot drift apart, and stays responsible for building and publishing.
+# release.yml does not run it again on a tag: it checks that this workflow
+# passed on the push of the tagged commit to main, then builds and publishes.
 #
 # The audit also runs weekly on its own: advisories are published against code
 # that has not changed, and 0.3.2's eight were all found that way.
@@ -16,7 +16,6 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
-  workflow_call:
 
 # Every action is pinned to a full commit SHA, with its version in a comment,
 # so a moved or hijacked tag cannot change what runs here. Dependabot
