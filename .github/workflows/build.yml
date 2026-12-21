@@ -1,0 +1,47 @@
+# SonarQube Cloud analysis of every push to main and every pull request,
+# run here rather than by SonarQube Cloud's Automatic Analysis, so a scan that
+# fails shows up as a failed check instead of going quiet, as it did from
+# November to December 2026.
+#
+# Automatic Analysis must be off (SonarQube Cloud: Administration, Analysis
+# Method): SonarQube Cloud refuses a CI scan while it is on. The token is the
+# repository secret SONAR_TOKEN; what is scanned is in sonar-project.properties.
+name: SonarQube Cloud
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# Every action is pinned to a full commit SHA, with its version in a comment,
+# as in ci.yml. Dependabot (.github/dependabot.yml) proposes the updates.
+permissions:
+  contents: read
+
+concurrency:
+  group: sonarqube-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sonarqube:
+    name: SonarQube Cloud
+    # A pull request from a fork gets no secrets, so it cannot be scanned.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so SonarQube Cloud can tell new code from old.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Cache SonarQube packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: ${{ runner.os }}-sonar
+      - name: SonarQube scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
