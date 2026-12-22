@@ -270,6 +270,7 @@ async fn people_use_it(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
 
     let page = s.send("GET", "/sign-in", None, &[]).await;
     check!(page.status == StatusCode::OK && page.body.contains(r#"action="/sign-in""#), "the sign-in page: {}", page.body);
+    check!(page.body.contains(&format!("user@{}", s.domain)), "no example of a username: {}", page.body);
 
     // Turned away, all with the same words: a wrong password, a disabled
     // account, someone outside the OUs, the two bind accounts, nobody.
@@ -362,6 +363,8 @@ async fn people_use_it(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
     let bob_token = changed.token.ok_or("bob was not signed in after the change")?;
     check!(s.send("GET", "/", Some(&bob_token), &[]).await.status == StatusCode::OK, "bob's page");
 
+    admins_only_when_allowed(s, conn, base_dn, pso).await?;
+
     // An admin adds an OU the account has no rights in yet: it stays on.
     ldap::create_ou(conn, ou, "Contractors", "Self-service test users").await?;
     let contractors = format!("OU=Contractors,{ou}");
@@ -369,6 +372,7 @@ async fn people_use_it(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
     if s.keys {
         fields.push(("ssh_keys", "1"));
     }
+    let bob_token = s.sign_in(&bob, &bob_new).await.token.ok_or("bob could not sign in again")?;
     let edited = s.save(&fields).await;
     check!(edited.body.contains("Saved. Self-service stays on, but"), "adding an OU without rights: {}", edited.body);
     check!(s.send("GET", "/", Some(&bob_token), &[]).await.status == StatusCode::OK, "bob was signed out by the edit");
@@ -379,6 +383,52 @@ async fn people_use_it(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
     check!(s.send("GET", "/", Some(&bob_token), &[]).await.location == "/sign-in?ended=1", "bob is still signed in");
     let closed = s.send("GET", "/sign-in", None, &[]).await;
     check!(closed.body.contains("not turned on here"), "the site once it is off: {}", closed.body);
+    Ok(())
+}
+
+/// A member of an admin group is refused, until the settings allow admins:
+/// then the password and details, never SSH keys. EasyDC's own account and
+/// krbtgt stay refused, and taking the leave back signs admins out.
+async fn admins_only_when_allowed(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, pso: &str) -> LdapResult<()> {
+    let (adm, adm_pw) = (unique("ezadm"), password());
+    new_user(conn, base_dn, &s.people, &adm, &adm_pw, false).await?;
+    ldap::apply_pso(conn, base_dn, pso, &adm).await?;
+    ldap::add_group_member(conn, base_dn, "Print Operators", &adm).await?;
+    let a = s.sign_in(&adm, &adm_pw).await;
+    check!(a.token.is_none() && a.body.contains(REFUSED), "an admin was let in: {}", a.body);
+
+    let mut fields = vec![("account", ""), ("password", ""), ("ou", s.people.as_str()), ("enabled", "1")];
+    if s.keys {
+        fields.push(("ssh_keys", "1"));
+    }
+    let mut with_admins = fields.clone();
+    with_admins.push(("admins", "1"));
+    let saved = s.save(&with_admins).await;
+    check!(saved.location.ends_with("done=on"), "allowing admins: {} {}", saved.location, saved.body);
+    check!(s.admin_page().await.contains(r#"id="ssAdmins" checked"#), "the box is not ticked");
+
+    let a = s.sign_in(&adm, &adm_pw).await;
+    let token = a.token.ok_or_else(|| format!("an allowed admin could not sign in: {}", a.body))?;
+    let t = Some(token.as_str());
+    let home = s.send("GET", "/", t, &[]).await;
+    check!(home.status == StatusCode::OK && home.body.contains(&adm) && !home.body.contains("SSH keys"), "an admin's page: {}", home.body);
+    let new_pw = password();
+    let changed = s.send("POST", "/password", t, &[("old", &adm_pw), ("new", &new_pw), ("confirm", &new_pw)]).await;
+    check!(changed.location == "/?changed=1", "an admin's change: {} {}", changed.location, changed.body);
+    let key = s.send("POST", "/keys/add", t, &[("key", KEY), ("password", &new_pw)]).await;
+    check!(key.location == "/", "adding a key to an admin: {} {}", key.location, key.body);
+    if s.keys {
+        let dn = user(conn, base_dn, &adm).await?.dn;
+        check!(crate::sshkey::list(conn, &dn).await?.is_empty(), "an admin was given a key");
+    }
+    let krbtgt = s.sign_in("krbtgt", "Not-the-password-1").await;
+    check!(krbtgt.token.is_none() && krbtgt.body.contains(REFUSED), "krbtgt: {}", krbtgt.body);
+
+    let saved = s.save(&fields).await;
+    check!(saved.location.ends_with("done=on"), "refusing admins again: {} {}", saved.location, saved.body);
+    check!(s.send("GET", "/", t, &[]).await.location == "/sign-in?ended=1", "the admin is still signed in");
+    let a = s.sign_in(&adm, &new_pw).await;
+    check!(a.token.is_none() && a.body.contains(REFUSED), "an admin was let in again: {}", a.body);
     Ok(())
 }
 

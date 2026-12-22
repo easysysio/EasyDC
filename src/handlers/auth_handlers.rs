@@ -32,6 +32,7 @@ pub struct LoginQuery {
 pub async fn get_login(
     State(state): State<AppState>,
     Query(q): Query<LoginQuery>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
     if !db::has_users(&state.db).await.unwrap_or(true) {
         return Redirect::to("/setup").into_response();
@@ -41,14 +42,16 @@ pub async fn get_login(
         ctx.insert("notice", "Your session expired. Sign in again.");
     }
     ctx.insert("domain_accounts", &db::has_domain_accounts(&state.db).await);
+    ctx.insert("self_service", &super::self_service::sign_in_link(&state, &headers).await);
     Html(state.tera.render("login.html", &ctx).unwrap_or_default()).into_response()
 }
 
 /// The sign-in page again, with why it did not work.
-async fn refused(state: &AppState, message: &str) -> axum::response::Response {
+async fn refused(state: &AppState, headers: &HeaderMap, message: &str) -> axum::response::Response {
     let mut ctx = Context::new();
     ctx.insert("error", message);
     ctx.insert("domain_accounts", &db::has_domain_accounts(&state.db).await);
+    ctx.insert("self_service", &super::self_service::sign_in_link(state, headers).await);
     Html(state.tera.render("login.html", &ctx).unwrap_or_default()).into_response()
 }
 
@@ -61,20 +64,20 @@ pub async fn post_login(
     if let Some(wait) = auth::sign_in_paused(typed) {
         let minutes = (wait + 59) / 60;
         let e = format!("Too many wrong passwords for this account. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" });
-        return refused(&state, &e).await;
+        return refused(&state, &headers, &e).await;
     }
     let username = match db::sign_in_account(&state.db, typed).await {
         Some(db::SignIn::Local { username, hash }) => {
             if !auth::verify_password(&form.password, &hash).await {
                 auth::sign_in_failed(typed);
-                return refused(&state, "Invalid username or password").await;
+                return refused(&state, &headers, "Invalid username or password").await;
             }
             auth::sign_in_succeeded(typed);
             // If the database cannot say whether a code is needed, no sign-in.
             match db::two_factor(&state.db, &username).await {
                 Ok(Some(t)) if t.enabled => return ask_for_code(&state, &headers, &username).await,
                 Ok(_) => {}
-                Err(_) => return refused(&state, "Sign-in is not available right now. Try again.").await,
+                Err(_) => return refused(&state, &headers, "Sign-in is not available right now. Try again.").await,
             }
             username
         }
@@ -82,7 +85,7 @@ pub async fn post_login(
             let Some(server) = db::server(&state.db, server_id.unwrap_or(-1)).await else {
                 let e = "The server for this domain account has been removed from EasyDC. An EasyDC admin can add the account again.";
                 db::log_action(&state.db, &username, "auth.sign_in", &username, None, &Err(e.to_string())).await;
-                return refused(&state, e).await;
+                return refused(&state, &headers, e).await;
             };
             let result = ldap::check_domain_password(&server, &domain_user, &form.password).await;
             let logged = result.as_ref().map(|_| ()).map_err(|e| e.message());
@@ -91,7 +94,7 @@ pub async fn post_login(
                 if matches!(e, ldap::DomainSignIn::Refused) {
                     auth::sign_in_failed(typed);
                 }
-                return refused(&state, &e.message()).await;
+                return refused(&state, &headers, &e.message()).await;
             }
             auth::sign_in_succeeded(typed);
             username
@@ -101,7 +104,7 @@ pub async fn post_login(
             // which names exist.
             let _ = auth::verify_password(&form.password, dummy_hash()).await;
             auth::sign_in_failed(typed);
-            return refused(&state, "Invalid username or password").await;
+            return refused(&state, &headers, "Invalid username or password").await;
         }
     };
 
@@ -112,7 +115,7 @@ pub async fn post_login(
 async fn ask_for_code(state: &AppState, headers: &HeaderMap, username: &str) -> Response {
     let token = Uuid::new_v4().to_string();
     if db::create_challenge(&state.db, &token, username, db::unix_now()).await.is_err() {
-        return refused(state, "Sign-in is not available right now. Try again.").await;
+        return refused(state, headers, "Sign-in is not available right now. Try again.").await;
     }
     let mut response = Redirect::to("/login/code").into_response();
     if let Ok(v) = HeaderValue::from_str(&challenge_cookie(&token, via_https(headers))) {

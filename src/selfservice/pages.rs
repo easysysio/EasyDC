@@ -655,7 +655,8 @@ async fn home(State(state): State<SsState>, headers: HeaderMap, Query(q): Query<
         Ok(me) => me,
         Err(r) => return *r,
     };
-    let done = done_message(&q, me.found.domain.settings.ssh_keys);
+    let keys = keys_here(&mut me.found).await;
+    let done = done_message(&q, keys);
     show_home(&state, &mut me, done, None).await
 }
 
@@ -673,6 +674,22 @@ fn keys_closed_until(user: &User, s: &Session, now: i64) -> Option<i64> {
     (changed > 0 && now < until && s.changed_here == 0).then_some(until)
 }
 
+/// Whether this person's SSH keys are in self-service: never an admin's,
+/// even where admins may sign in. A key keeps working after the password
+/// changes, so one added with a stolen password would outlive it.
+async fn keys_here(f: &mut Found) -> bool {
+    if !f.domain.settings.ssh_keys || !f.domain.settings.admins {
+        return f.domain.settings.ssh_keys;
+    }
+    match directory::is_admin(&mut f.conn, &f.base_dn, &f.user).await {
+        Ok(admin) => !admin,
+        Err(e) => {
+            tracing::warn!("self-service: could not tell whether {} is an admin, so its SSH keys are left out: {e}", f.user.name);
+            false
+        }
+    }
+}
+
 async fn show_home(state: &SsState, me: &mut Me, done: Option<&str>, error: Option<String>) -> Response {
     let now = db::unix_now();
     let closed = keys_closed_until(&me.found.user, &me.session, now);
@@ -681,7 +698,7 @@ async fn show_home(state: &SsState, me: &mut Me, done: Option<&str>, error: Opti
     ctx.insert("user", &f.user);
     ctx.insert("domain", &f.domain.dns_name());
     ctx.insert("max_keys", &crate::sshkey::MAX_KEYS);
-    if f.domain.settings.ssh_keys {
+    if keys_here(f).await {
         match crate::sshkey::list(&mut f.conn, &f.user.dn).await {
             Ok(keys) => ctx.insert("keys", &keys),
             Err(e) => {
@@ -807,7 +824,7 @@ async fn add_key(
         Ok(me) => me,
         Err(r) => return *r,
     };
-    if !me.found.domain.settings.ssh_keys {
+    if !keys_here(&mut me.found).await {
         return Redirect::to("/").into_response();
     }
     let addr = address(&info, &headers);
@@ -861,7 +878,7 @@ async fn remove_key(State(state): State<SsState>, headers: HeaderMap, Form(f): F
         Ok(me) => me,
         Err(r) => return *r,
     };
-    if !me.found.domain.settings.ssh_keys {
+    if !keys_here(&mut me.found).await {
         return Redirect::to("/").into_response();
     }
     let result: Result<crate::sshkey::Key, String> = async {
@@ -1051,7 +1068,7 @@ mod tests {
         c.insert("error", REFUSED);
         c.insert("username", "ann");
         let html = t.render("ss_sign_in.html", &c).unwrap();
-        assert!(html.contains("name@lab.test") && html.contains(REFUSED) && html.contains(r#"value="ann""#));
+        assert!(html.contains("user@lab.test") && html.contains(REFUSED) && html.contains(r#"value="ann""#));
         c.insert("expired", &true);
         assert!(t.render("ss_change.html", &c).unwrap().contains(r#"action="/sign-in/change""#));
         let mut c = Context::new();

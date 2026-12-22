@@ -26,6 +26,9 @@ pub struct Settings {
     /// Users in these OUs, and the OUs inside them, may use self-service.
     pub ous: Vec<String>,
     pub ssh_keys: bool,
+    /// Whether admin accounts may sign in too, for their password and
+    /// details. Never for SSH keys.
+    pub admins: bool,
     pub changed_by: String,
     pub changed_at: i64,
     /// The server's address and Skip TLS when these settings were checked:
@@ -73,20 +76,22 @@ pub async fn init(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             changed_by    TEXT NOT NULL DEFAULT '',
             changed_at    INTEGER NOT NULL DEFAULT 0,
             ldap_url      TEXT NOT NULL DEFAULT '',
-            skip_tls      INTEGER NOT NULL DEFAULT 0
+            skip_tls      INTEGER NOT NULL DEFAULT 0,
+            admins        INTEGER NOT NULL DEFAULT 0
         )",
     )
     .execute(pool)
     .await?;
-    // Tables from test builds of 0.10.0 had neither.
+    // Tables from test builds of 0.10.0 had none of these.
     let _ = sqlx::query("ALTER TABLE self_service ADD COLUMN ldap_url TEXT NOT NULL DEFAULT ''").execute(pool).await;
     let _ = sqlx::query("ALTER TABLE self_service ADD COLUMN skip_tls INTEGER NOT NULL DEFAULT 0").execute(pool).await;
+    let _ = sqlx::query("ALTER TABLE self_service ADD COLUMN admins INTEGER NOT NULL DEFAULT 0").execute(pool).await;
     Ok(())
 }
 
 pub async fn load(pool: &SqlitePool, server_id: i64) -> Option<Settings> {
     let row = sqlx::query(
-        "SELECT enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls
+        "SELECT enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls, admins
          FROM self_service WHERE server_id = ?",
     )
     .bind(server_id)
@@ -105,17 +110,18 @@ pub async fn load(pool: &SqlitePool, server_id: i64) -> Option<Settings> {
         changed_at: row.get("changed_at"),
         ldap_url: row.get("ldap_url"),
         skip_tls: row.get::<i64, _>("skip_tls") != 0,
+        admins: row.get::<i64, _>("admins") != 0,
     })
 }
 
 pub async fn save(pool: &SqlitePool, s: &Settings) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO self_service (server_id, enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO self_service (server_id, enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls, admins)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (server_id) DO UPDATE SET enabled = excluded.enabled, bind_dn = excluded.bind_dn,
              bind_password = excluded.bind_password, ous = excluded.ous, ssh_keys = excluded.ssh_keys,
              changed_by = excluded.changed_by, changed_at = excluded.changed_at,
-             ldap_url = excluded.ldap_url, skip_tls = excluded.skip_tls",
+             ldap_url = excluded.ldap_url, skip_tls = excluded.skip_tls, admins = excluded.admins",
     )
     .bind(s.server_id)
     .bind(s.enabled as i64)
@@ -127,6 +133,7 @@ pub async fn save(pool: &SqlitePool, s: &Settings) -> Result<(), sqlx::Error> {
     .bind(s.changed_at)
     .bind(&s.ldap_url)
     .bind(s.skip_tls as i64)
+    .bind(s.admins as i64)
     .execute(pool)
     .await?;
     Ok(())
@@ -201,6 +208,7 @@ pub struct Choice {
     pub password: String,
     pub ous: Vec<String>,
     pub ssh_keys: bool,
+    pub admins: bool,
 }
 
 /// The settings to save, and, if something is not ready, what: when it
@@ -300,6 +308,7 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
         bind_password: password,
         ous,
         ssh_keys: c.ssh_keys,
+        admins: c.admins,
         ldap_url: server.ldap_url.trim().to_string(),
         skip_tls: server.skip_tls,
         ..Default::default()
@@ -457,6 +466,7 @@ mod tests {
             bind_password: "pw".into(),
             ous: vec!["OU=Staff,DC=lab,DC=test".into(), "OU=Lab,DC=lab,DC=test".into()],
             ssh_keys: true,
+            admins: true,
             changed_by: "admin".into(),
             changed_at: 5,
             ldap_url: "ldaps://dc1.lab.test".into(),

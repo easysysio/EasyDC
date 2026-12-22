@@ -370,8 +370,8 @@ pub async fn domain_rules(conn: &mut ldap3::Ldap, base_dn: &str) -> super::guard
 
 /// Whether self-service may act for this user: enabled and not expired, in
 /// one of the chosen OUs, not one of the two bind accounts, and not an
-/// account only an EasyDC admin may change. Asked at sign-in and again
-/// before every change.
+/// account only an EasyDC admin may change, unless the settings allow those.
+/// Asked at sign-in and again before every change.
 pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &User) -> LdapResult<bool> {
     if !d.settings.enabled
         || user.closed(crate::db::unix_now())
@@ -385,7 +385,16 @@ pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &U
     {
         return Ok(false);
     }
-    Ok(Powerful::read(conn, base_dn).await?.reason(conn, &user.dn).await?.is_none())
+    // Its password signs every Kerberos ticket: nobody signs in as it.
+    if user.name.eq_ignore_ascii_case("krbtgt") {
+        return Ok(false);
+    }
+    Ok(d.settings.admins || !is_admin(conn, base_dn, user).await?)
+}
+
+/// Whether only an EasyDC admin may change this account.
+pub async fn is_admin(conn: &mut ldap3::Ldap, base_dn: &str, user: &User) -> LdapResult<bool> {
+    Ok(Powerful::read(conn, base_dn).await?.reason(conn, &user.dn).await?.is_some())
 }
 
 // ── details ──────────────────────────────────────────────────────────────────

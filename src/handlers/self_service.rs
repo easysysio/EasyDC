@@ -35,6 +35,7 @@ struct FormView {
     account: String,
     ous: Vec<String>,
     ssh_keys: bool,
+    admins: bool,
 }
 
 fn done_message(d: &Done) -> Option<&'static str> {
@@ -65,6 +66,22 @@ fn site(headers: &HeaderMap) -> Option<String> {
         .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)))
         .unwrap_or("this-server");
     Some(crate::selfservice::site_address(host, port))
+}
+
+/// The link to self-service on EasyDC's own sign-in page: once it is on for
+/// a domain, and only where its address is known. Behind a reverse proxy, or
+/// with EasyDC's HTTPS off, it is the proxy's, which EasyDC cannot know.
+pub async fn sign_in_link(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    if state.tls.is_none() || !direct(headers) || crate::selfservice::directory::domains(&state.db).await.is_empty() {
+        return None;
+    }
+    site(headers)
+}
+
+/// Whether the browser reached EasyDC itself, by a name it sent. EasyDC sets
+/// X-Forwarded-Proto on its own HTTPS, so that one says nothing.
+fn direct(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::HOST) && !["x-forwarded-for", "x-forwarded-host", "forwarded"].iter().any(|h| headers.contains_key(*h))
 }
 
 async fn render(
@@ -105,7 +122,7 @@ async fn render(
     }
     .await;
     let form = form.unwrap_or_else(|| match &saved {
-        Some(s) => FormView { enabled: s.enabled, account: String::new(), ous: s.ous.clone(), ssh_keys: s.ssh_keys },
+        Some(s) => FormView { enabled: s.enabled, account: String::new(), ous: s.ous.clone(), ssh_keys: s.ssh_keys, admins: s.admins },
         None => FormView::default(),
     });
     ctx.insert("form", &form);
@@ -136,6 +153,7 @@ fn choice(fields: &[(String, String)]) -> Choice {
         password: one("password"),
         ous: fields.iter().filter(|(k, v)| k == "ou" && !v.trim().is_empty()).map(|(_, v)| v.clone()).collect(),
         ssh_keys: !one("ssh_keys").is_empty(),
+        admins: !one("admins").is_empty(),
     }
 }
 
@@ -174,8 +192,10 @@ pub async fn save(
     let result = match checked {
         Ok(checked) => {
             let s = Settings { changed_by: actor.clone(), changed_at: db::unix_now(), ..checked.settings };
+            // Admins who are signed in go when they are no longer allowed.
+            let admins_out = saved.as_ref().is_some_and(|was| was.admins) && !s.admins;
             let saved = settings::save(&state.db, &s).await.map_err(|e| e.to_string());
-            if saved.is_ok() && !s.enabled {
+            if saved.is_ok() && (!s.enabled || admins_out) {
                 crate::selfservice::session::end_all(&state.db, id).await;
             }
             saved.map(|_| (s, checked.not_on))
@@ -183,7 +203,13 @@ pub async fn save(
         Err(e) => Err(e),
     };
     let target = match &result {
-        Ok((s, _)) => format!("{} for {} OU(s){}", s.bind_dn, s.ous.len(), if s.enabled { ", on" } else { ", off" }),
+        Ok((s, _)) => format!(
+            "{} for {} OU(s){}{}",
+            s.bind_dn,
+            s.ous.len(),
+            if s.admins { ", admins allowed" } else { "" },
+            if s.enabled { ", on" } else { ", off" }
+        ),
         Err(_) => c.account.trim().to_string(),
     };
     db::log_action(&state.db, &actor, "selfservice.settings", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
@@ -200,7 +226,7 @@ pub async fn save(
             render(&state, &headers, &server, None, None, Some(said)).await
         }
         Err(e) => {
-            let form = FormView { enabled: c.enabled, account: c.account.clone(), ous: c.ous.clone(), ssh_keys: c.ssh_keys };
+            let form = FormView { enabled: c.enabled, account: c.account.clone(), ous: c.ous.clone(), ssh_keys: c.ssh_keys, admins: c.admins };
             render(&state, &headers, &server, Some(form), None, Some(e)).await
         }
     }
@@ -254,6 +280,36 @@ mod tests {
             bind_password: "x".into(),
             skip_tls: true,
         }
+    }
+
+    #[test]
+    fn the_sign_in_link_is_only_for_who_reached_easydc_itself() {
+        let h = |pairs: &[(&'static str, &'static str)]| {
+            pairs.iter().map(|(k, v)| (header::HeaderName::from_static(k), header::HeaderValue::from_static(v))).collect::<HeaderMap>()
+        };
+        assert!(direct(&h(&[("host", "dc.example.com:3000"), ("x-forwarded-proto", "https")])), "EasyDC's own HTTPS");
+        assert!(!direct(&h(&[("host", "easydc:3000"), ("x-forwarded-for", "192.0.2.1")])));
+        assert!(!direct(&h(&[("host", "easydc:3000"), ("x-forwarded-host", "dc.example.com")])));
+        assert!(!direct(&h(&[])));
+        let page = |link: Option<&str>| {
+            let mut c = Context::new();
+            if let Some(l) = link {
+                c.insert("self_service", l);
+            }
+            tera().render("login.html", &c).unwrap()
+        };
+        assert!(page(Some("https://dc.example.com:4000/")).contains(r#"href="https:&#x2F;&#x2F;dc.example.com:4000&#x2F;""#));
+        assert!(!page(None).contains("Self-service"));
+    }
+
+    #[test]
+    fn admins_are_left_out_unless_their_box_is_ticked() {
+        assert!(!choice(&[("enabled".into(), "1".into())]).admins);
+        assert!(choice(&[("admins".into(), "1".into())]).admins);
+        let html = render(|_| {});
+        assert!(html.contains(r#"name="admins" value="1" id="ssAdmins" aria-describedby"#), "not ticked");
+        let html = render(|c| c.insert("form", &FormView { admins: true, ..Default::default() }));
+        assert!(html.contains(r#"id="ssAdmins" checked"#));
     }
 
     fn ous() -> Vec<ldap::LdapOuNode> {

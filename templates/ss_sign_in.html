@@ -21,8 +21,9 @@
                     <div class="mb-3">
                         <label for="ssUser" class="form-label fw-medium">Username</label>
                         <input id="ssUser" type="text" name="username" class="form-control" value="{{ username | default(value='') }}" required
-                               autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="ssUserHelp">
-                        <div id="ssUserHelp" class="form-text">Your domain username{% if domains | length > 1 %}, with your domain: name@{{ domains | first }}{% endif %}.</div>
+                               autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="ssUserHelp"
+                               placeholder="user@{{ domains | first }}">
+                        <div id="ssUserHelp" class="form-text">Your username with its domain: {% for d in domains %}{% if not loop.first %} or {% endif %}<span class="text-nowrap">user@{{ d }}</span>{% endfor %}.{% if domains | length == 1 %} Your username alone works too.{% endif %}</div>
                     </div>
                     <div class="mb-4">
                         <label for="ssPass" class="form-label fw-medium">Password</label>

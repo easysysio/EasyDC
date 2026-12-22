@@ -45,6 +45,8 @@
             </dd>
             <dt class="col-sm-3">SSH keys</dt>
             <dd class="col-sm-9">{% if saved and saved.ssh_keys %}Users may add and remove their own{% else %}Not in self-service{% endif %}</dd>
+            <dt class="col-sm-3">Admin accounts</dt>
+            <dd class="col-sm-9">{% if saved and saved.admins %}<span class="text-warning"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>May sign in too</span>, for their password and details{% else %}Refused{% endif %}</dd>
             {% if saved %}
             <dt class="col-sm-3">Last changed</dt>
             <dd class="col-sm-9">{{ changed_at }} by {{ saved.changed_by }}</dd>
@@ -106,7 +108,7 @@
                 </div>
                 {% endfor %}
             </div>
-            <div class="form-text">Admin accounts are always refused, wherever they are. But the rights given to self-service's account cover every user in these places, admins too, so if you allow SSH keys, keep admins out of them. The built-in Users container holds Administrator, which cannot be used here but would be covered.</div>
+            <div class="form-text">The rights given to self-service's account cover every user in these places, admins too, so if you allow SSH keys, keep admins out of them. The built-in Users container always holds Administrator.</div>
             {% else %}
             <p class="text-muted mb-0">There are no OUs yet. Create one on the <a href="/servers/{{ server.id }}/ous">OUs</a> page and move the users there first.</p>
             {% endif %}
@@ -117,6 +119,12 @@
             <label class="form-check-label" for="ssKeys">Users may add and remove their own SSH keys</label>
         </div>
         <div id="ssKeysHelp" class="form-text mb-3 ms-4">{% if keys_ready %}Adding a key asks for the password again. A key keeps working after a password change, so whoever adds one can sign in to Linux servers until it is removed.{% elif keys_foreign %}The domain's sshPublicKey attribute came from another schema file than EasyDC's, so EasyDC cannot give self-service the right to change it.{% else %}The domain's schema has no SSH key attribute yet: add it from a user's SSH keys tab first.{% endif %}</div>
+
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="admins" value="1" id="ssAdmins"{% if form.admins %} checked{% endif %} aria-describedby="ssAdminsHelp">
+            <label class="form-check-label" for="ssAdmins">Admin accounts, such as members of Domain Admins, may use it too</label>
+        </div>
+        <div id="ssAdminsHelp" class="form-text mb-3 ms-4"><i class="bi bi-exclamation-triangle text-warning me-1" aria-hidden="true"></i><strong>Not recommended.</strong> Everyone who can reach self-service can then try passwords for your admin accounts, and whoever has an admin's password can change it there and lock them out. Admins can change their password and details, but not SSH keys. The accounts EasyDC and self-service sign in with are always refused.</div>
 
         <div class="form-check mb-3">
             <input class="form-check-input" type="checkbox" name="enabled" value="1" id="ssOn"{% if form.enabled %} checked{% endif %}>

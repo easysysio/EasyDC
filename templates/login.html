@@ -40,6 +40,9 @@
                 </form>
             </div>
         </div>
+        {% if self_service %}
+        <p class="small text-muted text-center mt-3">Only want to change your domain password? Use <a href="{{ self_service }}">Self-service</a>.</p>
+        {% endif %}
     </div>
 </div>
 {% endblock %}

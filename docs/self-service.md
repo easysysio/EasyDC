@@ -34,8 +34,8 @@ gets the same answer as a wrong password. The built-in *Users* container, where 
 unless you choose an OU, can be ticked too.
 
 !!! warning "Admins in the places you tick"
-    Admin accounts can never use self-service, but the rights its account is given cover
-    every user in those places, admins too: Samba does not take them off admin accounts, as
+    Admin accounts are refused unless you allow them, but the rights self-service's account
+    is given cover every user in those places, admins too: Samba does not take them off admin accounts, as
     Windows does. With SSH keys allowed, whoever got hold of that account's password could
     add a key to an admin and sign in to Linux servers as them. *Users* always holds
     Administrator. If you allow SSH keys, it is safer to move people to an OU with no admins
@@ -69,12 +69,22 @@ identifier, and EasyDC cannot give the right to change it.
 
 The page shows the address to give people, such as `https://easydc.example.com:4000/`.
 
-!!! note "Who can never use it"
-    Accounts only an admin may change (the built-in Administrator, and members of
-    *Domain Admins*, *Administrators*, *Account Operators* and the domain's other admin
-    and operator groups, directly or through another group), disabled and expired accounts,
-    and the accounts EasyDC and self-service sign in with. Their passwords are never tried:
-    they get the same message as a wrong password.
+EasyDC's own sign-in page then links to it too, unless EasyDC is behind a reverse proxy,
+where it cannot know self-service's address.
+
+!!! note "Who cannot use it"
+    Admin accounts (the built-in Administrator, and members of *Domain Admins*,
+    *Administrators*, *Account Operators* and the domain's other admin and operator groups,
+    directly or through another group), disabled and expired accounts, krbtgt, and the
+    accounts EasyDC and self-service sign in with. Their passwords are never tried: they get
+    the same message as a wrong password.
+
+**Admin accounts, if you must.** Tick **Admin accounts … may use it too** to let them sign
+in and change their password and details; SSH keys stay out of it for them. It is not
+recommended: everyone who can reach self-service can then try passwords for your admin
+accounts, and whoever has an admin's password can change it there and lock them out. A
+second, ordinary account for an admin's daily work is safer. Unticking it signs out
+everyone who is signed in to self-service for that domain.
 
 ## The port
 
@@ -104,7 +114,8 @@ a package instead.
 
 ## What people see
 
-They sign in with their username, `DOMAIN\username` or `username@domain`, and see:
+They sign in with `username@domain`, `DOMAIN\username` or, when self-service is on for one
+domain only, just their username. The page shows an example with your domain. They see:
 
 - **Password.** When it expires, the rules a new one must meet (taken from the password
   policy that applies to them, a [group's policy](managing.md#policies-for-groups-and-users)
