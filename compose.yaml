@@ -12,6 +12,9 @@ services:
     restart: unless-stopped
     ports:
       - "3000:3000"
+      # Self-service, where domain users change their own password. Uncomment
+      # once you turn it on for a domain in EasyDC.
+      # - "4000:4000"
     volumes:
       # easydc.db: accounts, servers (with their bind passwords) and the audit log.
       - easydc-data:/data

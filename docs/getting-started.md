@@ -93,6 +93,7 @@ switches to another server and stays on the same kind of page.
 | **Group Policy** | Group Policy Objects and where they are linked |
 | **Password policy** | The domain's password and lockout policy, and policies for groups and users |
 | **Delegation** | Letting a group do a job in an OU, such as resetting passwords |
+| **Self-service** | The site where domain users change their own password, phone and SSH keys ([more](self-service.md)) |
 | **DNS** | AD-integrated zones and records |
 | **Domain controllers** | Each DC's site and FSMO roles; moving roles and removing a dead DC |
 | **Replication** | Which DC each DC receives from, and whether it worked |

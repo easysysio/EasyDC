@@ -18,7 +18,8 @@ StateDirectory=easydc
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/easydc
 
-# Set EASYDC_PORT (default 3000) in either file instead of editing this unit.
+# Set EASYDC_PORT (default 3000) and EASYDC_SELF_SERVICE_PORT (self-service,
+# default 4000, or off) in either file instead of editing this unit.
 EnvironmentFile=-/etc/default/easydc
 EnvironmentFile=-/etc/sysconfig/easydc
 

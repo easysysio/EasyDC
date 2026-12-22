@@ -5,6 +5,7 @@
 ```mermaid
 graph LR
     A["Administrators · any browser"] -->|"HTTPS :3000"| B["EasyDC (Rust / Axum)"]
+    U["Domain users · self-service"] -->|"HTTPS :4000"| B
     B -->|"LDAP / LDAPS"| C[("Samba AD DC")]
     B -->|"LDAP / LDAPS"| D[("Samba AD DC")]
     B --> E[("SQLite: logins · servers · audit log")]
@@ -35,6 +36,7 @@ few minutes; the audit log records it as failed, with the reason.
 | | |
 |---|---|
 | **Web UI** | HTTPS on `0.0.0.0:3000`, or `--port` / `EASYDC_PORT`; plain HTTP is redirected. `EASYDC_TLS=off` serves plain HTTP |
+| **Self-service** | HTTPS on `0.0.0.0:4000`, or `EASYDC_SELF_SERVICE_PORT`; `off` for none. Plain HTTP is refused. See [Self-service](self-service.md) |
 | **Database** | `/var/lib/easydc/easydc.db` when installed from a package; `/data/easydc.db` in the Docker image; `easydc.db` in the working directory otherwise |
 | **Outbound** | LDAP / LDAPS to each domain controller you add |
 

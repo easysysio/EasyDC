@@ -27,6 +27,7 @@ nav:
       - Getting started: getting-started.md
       - Managing the domain: managing.md
       - Signing in to Linux: linux-login.md
+      - Self-service: self-service.md
       - Health check: health-check.md
       - Reference: reference.md
 

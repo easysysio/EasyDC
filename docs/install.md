@@ -75,6 +75,7 @@ line.
 | **Service** | `easydc.service`, running as the `easydc` system user |
 | **Database** | `/var/lib/easydc/easydc.db`, in a directory only the service user can read |
 | **Port** | 3000, over [HTTPS](#https) — set `EASYDC_PORT` in `/etc/default/easydc` (Debian) or `/etc/sysconfig/easydc` (Red Hat) to change it |
+| **Self-service port** | 4000, for [self-service](self-service.md), which is off until you turn it on for a domain — `EASYDC_SELF_SERVICE_PORT` changes it, `off` closes it |
 
 The database holds the EasyDC logins, the audit log and the **bind password of every
 domain controller you add**, which is why its directory is mode `0700`.
@@ -316,6 +317,8 @@ Then open `https://<host>:3000/` to create the admin account.
   With a release's `compose.yaml`, change the version in `image:` first. Use `:0.5`
   instead of `:latest` to get fixes but choose when to move to 0.6.
 - **Another port**: publish a different one, such as `-p 8080:3000`.
+- **Self-service**: once you turn [self-service](self-service.md) on for a domain, also
+  publish port 4000: `-p 4000:4000`, or uncomment it in `compose.yaml`.
 - **Finding the DCs**: the container uses the host's DNS. If the DCs' names are only in
   the domain's own DNS, add `--dns <DC address>` (or `dns:` in Compose), so that an
   `ldaps://dc.example.com` URL resolves and matches the DC's certificate.
@@ -328,9 +331,10 @@ Then open `https://<host>:3000/` to create the admin account.
 
 ## HTTPS
 
-EasyDC serves **HTTPS on port 3000**. There is no second port: `http://<host>:3000/`
-redirects to `https://<host>:3000/`, so firewalls and Docker port mappings stay as they
-are, including when you upgrade from a version before 0.6.
+EasyDC serves **HTTPS on port 3000**. `http://<host>:3000/` redirects to
+`https://<host>:3000/` on the same port, so firewalls and Docker port mappings stay as
+they are, including when you upgrade from a version before 0.6.
+[Self-service](self-service.md), on port 4000, uses the same certificate.
 
 **The browser's warning.** On first start EasyDC makes a self-signed certificate and
 renews it itself, 30 days before it expires. If that fails, each server's Overview tells

@@ -87,6 +87,7 @@ to an older version with one of them, see
 | What | How |
 |---|---|
 | Port | EasyDC listens on 3000. Publish another host port: `-p 8080:3000` |
+| Self-service | Where domain users change their own password, once turned on for a domain: add `-p 4000:4000`. See [Self-service](https://easydc.easysys.io/self-service/) |
 | DC names | If the DCs are only in the domain's DNS, add `--dns <DC address>` (`dns:` in Compose) |
 | LDAPS certificate | Samba makes its own. Turn on *Skip TLS verify* for the server, or mount the domain's CA: `-v ./domain-ca.pem:/certs/domain-ca.pem:ro -e SSL_CERT_FILE=/certs/domain-ca.pem` |
 

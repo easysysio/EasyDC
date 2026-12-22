@@ -38,7 +38,10 @@ RUN apk add --no-cache ca-certificates \
 WORKDIR /data
 VOLUME /data
 ENV EASYDC_PORT=3000
-EXPOSE 3000
+# Self-service, the site where domain users change their own password; off
+# until an admin turns it on for a domain.
+ENV EASYDC_SELF_SERVICE_PORT=4000
+EXPOSE 3000 4000
 USER easydc
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${EASYDC_PORT}/healthz" || exit 1
