@@ -446,3 +446,89 @@ async fn burst(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, pso: &str) -> L
     check!(paused.body.contains("Too many wrong passwords"), "the right password while paused: {}", paused.body);
     Ok(())
 }
+
+/// The attributes the DC would let self-service's account write on `dn`.
+async fn may_write(limited: &Server, dn: &str) -> LdapResult<Vec<String>> {
+    let (mut conn, _) = ldap::open_new(limited).await?;
+    let (found, _) = conn
+        .search(dn, ldap3::Scope::Base, "(objectClass=*)", vec!["allowedAttributesEffective"])
+        .await
+        .map_err(ldap::ldap_err)?
+        .success()
+        .map_err(ldap::ldap_err)?;
+    let e = found.into_iter().next().map(ldap3::SearchEntry::construct).ok_or("the account cannot see that user")?;
+    Ok(e.attrs.get("allowedAttributesEffective").cloned().unwrap_or_default())
+}
+
+/// The built-in Users container, which is not an OU, can be chosen. The
+/// person and the rights made in it are taken away at the end.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn people_in_the_users_container_may_use_it() {
+    super::in_test_ou(async |server, conn, base_dn, ou| {
+        let server = Server { id: ID, ..server.clone() };
+        let s = turn_on(&server, conn, base_dn, ou, [192, 0, 2, 13]).await?;
+        let eve = unique("ezeve");
+        let users = format!("CN=Users,{base_dn}");
+        let result = in_users(&s, conn, base_dn, &users, &eve).await;
+        if let Ok(u) = user(conn, base_dn, &eve).await
+            && let Err(e) = conn.delete(&u.dn).await.map_err(ldap::ldap_err).and_then(|r| r.success().map_err(ldap::ldap_err))
+        {
+            eprintln!("could not delete {}: {e}", u.dn);
+        }
+        if let Ok(Some(account)) = settings::find_account(conn, base_dn, &s.limited).await {
+            for key in [SELF_SERVICE_DETAILS, SELF_SERVICE_KEYS] {
+                if let Err(e) = delegation::revoke_task_from_account(conn, &users, &account.sid, key).await {
+                    eprintln!("could not take {key} back on {users}: {e}");
+                }
+            }
+        }
+        s.clean_up(conn, base_dn).await;
+        result
+    })
+    .await;
+}
+
+async fn in_users(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, users: &str, eve: &str) -> LdapResult<()> {
+    let eve_pw = password();
+    new_user(conn, base_dn, users, eve, &eve_pw, false).await?;
+    let refused = s.sign_in(eve, &eve_pw).await;
+    check!(refused.token.is_none() && refused.body.contains(REFUSED), "eve, before Users is chosen: {}", refused.body);
+
+    let page = s.admin_page().await;
+    check!(page.contains(&format!("value=\"{users}\"")) && page.contains("Users (built-in container)"), "Users is not offered: {page}");
+    let mut fields = vec![("account", ""), ("password", ""), ("ou", users), ("enabled", "1")];
+    if s.keys {
+        fields.push(("ssh_keys", "1"));
+    }
+    let saved = s.save(&fields).await;
+    check!(saved.body.contains("Saved. Self-service stays on, but"), "choosing Users: {} {}", saved.location, saved.body);
+    let granted = read(admin::grant(State(s.state.clone()), HeaderMap::new(), CurrentUser("admin".into()), Path(ID)).await).await;
+    check!(granted.location.ends_with("done=granted"), "grant on Users: {} {}", granted.location, granted.body);
+    let page = s.admin_page().await;
+    check!(!page.contains("Give it these rights"), "rights still missing on Users: {page}");
+
+    let a = s.sign_in(eve, &eve_pw).await;
+    let token = a.token.ok_or_else(|| format!("eve could not sign in: {}", a.body))?;
+    let done = s.send("POST", "/details", Some(&token), &[("phone", "+1 555 0199"), ("mobile", ""), ("office", "")]).await;
+    check!(done.location == "/?saved=details", "eve's details: {} {}", done.location, done.body);
+    check!(user(conn, base_dn, eve).await?.phone == "+1 555 0199", "eve's phone was not saved");
+
+    // Users also holds the domain's own accounts: still refused.
+    for (name, pw) in [("Administrator", "Not-the-password-1"), ("krbtgt", "Not-the-password-1"), ("Guest", "Not-the-password-1")] {
+        let a = s.sign_in(name, pw).await;
+        check!(a.token.is_none() && a.body.contains(REFUSED), "{name} was not refused: {}", a.body);
+    }
+
+    // What the account may write there, on a person and on an admin.
+    let limited = directory::domains(&s.state.db).await.into_iter().next().ok_or("no domain on")?.limited();
+    let on_eve = may_write(&limited, &user(conn, base_dn, eve).await?.dn).await?;
+    check!(on_eve.iter().any(|a| a.eq_ignore_ascii_case("telephoneNumber")), "what it may write on eve: {on_eve:?}");
+    check!(!on_eve.iter().any(|a| a.eq_ignore_ascii_case("userAccountControl")), "it may write too much on eve: {on_eve:?}");
+    // The rights reach admins too, as the page and the guide say; only these.
+    let on_admin = may_write(&limited, &user(conn, base_dn, "Administrator").await?.dn).await?;
+    let given = ["telephoneNumber", "mobile", "physicalDeliveryOfficeName", "sshPublicKey", "objectClass"];
+    let more: Vec<_> = on_admin.iter().filter(|a| !given.iter().any(|g| g.eq_ignore_ascii_case(a))).collect();
+    check!(more.is_empty(), "it may write more than its tasks on Administrator: {more:?}");
+    Ok(())
+}

@@ -221,6 +221,29 @@ enum NotReady {
     Rights(String),
 }
 
+/// Where self-service's users may be: the built-in Users container, which
+/// is not an OU but holds everyone in many small domains, and the OUs.
+pub async fn places(conn: &mut ldap3::Ldap, base_dn: &str) -> LdapResult<Vec<ldap::LdapOuNode>> {
+    let res = conn
+        .with_timeout(ldap::OP_TIMEOUT)
+        .search(&format!("CN=Users,{base_dn}"), ldap3::Scope::Base, "(objectClass=container)", vec!["cn"])
+        .await
+        .map_err(ldap::ldap_err)?;
+    let mut all = Vec::new();
+    // 32: the domain has none. The OUs can still be chosen.
+    if res.1.rc != 32 {
+        let (found, _) = res.success().map_err(ldap::ldap_err)?;
+        all.extend(found.into_iter().map(ldap3::SearchEntry::construct).map(|e| ldap::LdapOuNode {
+            dn: e.dn,
+            name: "Users (built-in container)".into(),
+            description: String::new(),
+            depth: 0,
+        }));
+    }
+    all.extend(ldap::list_ous_tree(conn, base_dn).await?);
+    Ok(all)
+}
+
 /// Check the admin's choice with EasyDC's own connection `conn`. What would
 /// make the account unsafe stops it being saved at all; what only stops
 /// self-service working (rights not given yet) saves it turned off, or on
@@ -252,7 +275,7 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
         (p, _) => p.to_string(),
     };
 
-    let known: Vec<String> = ldap::list_ous_tree(conn, base_dn).await?.into_iter().map(|o| o.dn).collect();
+    let known: Vec<String> = places(conn, base_dn).await?.into_iter().map(|o| o.dn).collect();
     let mut ous: Vec<String> = Vec::new();
     for ou in &c.ous {
         let Some(dn) = known.iter().find(|k| k.eq_ignore_ascii_case(ou.trim())) else {

@@ -398,9 +398,10 @@ pub(crate) async fn trustees(conn: &mut ldap3::Ldap, base_dn: &str, sids: &HashS
 
 /// What the Delegation page works on.
 const OUS: &str = "(objectClass=organizationalUnit)";
-/// What self-service's rights are given on: OUs, and the Password Settings
-/// Container for reading the password policies.
-const SELF_SERVICE_PLACES: &str = "(|(objectClass=organizationalUnit)(objectClass=msDS-PasswordSettingsContainer))";
+/// What self-service's rights are given on: OUs, the built-in Users
+/// container, and the Password Settings Container for reading the password
+/// policies.
+const SELF_SERVICE_PLACES: &str = "(|(objectClass=organizationalUnit)(objectClass=msDS-PasswordSettingsContainer)(&(objectClass=container)(cn=Users)))";
 
 /// The OU's name and access list.
 async fn read_ou(conn: &mut ldap3::Ldap, dn: &str) -> LdapResult<(String, Descriptor)> {

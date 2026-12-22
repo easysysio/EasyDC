@@ -82,7 +82,7 @@ async fn render(
     ctx.insert("ldaps", &server.ldap_url.to_ascii_lowercase().starts_with("ldaps://"));
     let loaded: Result<(), String> = async {
         let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
-        ctx.insert("ous", &ldap::list_ous_tree(&mut conn, &base_dn).await?);
+        ctx.insert("ous", &settings::places(&mut conn, &base_dn).await?);
         let schema = Partitions::read(&mut conn, &base_dn).await.schema;
         let in_schema = crate::sshkey::ready(&mut conn, &schema).await.unwrap_or(false);
         let foreign = in_schema && !crate::delegation::ssh_key_delegable(&mut conn, &base_dn).await;

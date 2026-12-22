@@ -68,7 +68,7 @@
                 {% if missing.policies %}
                 <div>{{ account_name }} cannot yet read the password policies for groups and users, so it would not know their lockout limits.</div>
                 {% endif %}
-                <span class="small">This gives it only those{% if missing.ous | length > 0 %}, on users in those OUs{% if saved.ssh_keys %}, and the right to add the class that holds SSH keys to a user who has none yet{% endif %}. The <a href="/servers/{{ server.id }}/delegation">Delegation</a> page shows it afterwards{% endif %}.</span>
+                <span class="small">This gives it only those{% if missing.ous | length > 0 %}, on users in those OUs{% if saved.ssh_keys %}, and the right to add the class that holds SSH keys to a user who has none yet{% endif %}. The <a href="/servers/{{ server.id }}/delegation">Delegation</a> page shows it afterwards for OUs{% endif %}.</span>
             </div>
             <form method="post" action="/servers/{{ server.id }}/self-service/grant">
                 <button type="submit" class="btn btn-warning" data-needs="admin"><i class="bi bi-person-check me-1"></i> Give it these rights</button>
@@ -106,7 +106,7 @@
                 </div>
                 {% endfor %}
             </div>
-            <div class="form-text">Users in the built-in Users container cannot be chosen: it holds the domain's own accounts. Accounts that only an EasyDC admin may change are always refused, wherever they are.</div>
+            <div class="form-text">Admin accounts are always refused, wherever they are. But the rights given to self-service's account cover every user in these places, admins too, so if you allow SSH keys, keep admins out of them. The built-in Users container holds Administrator, which cannot be used here but would be covered.</div>
             {% else %}
             <p class="text-muted mb-0">There are no OUs yet. Create one on the <a href="/servers/{{ server.id }}/ous">OUs</a> page and move the users there first.</p>
             {% endif %}

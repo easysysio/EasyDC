@@ -30,7 +30,16 @@ sudo samba-tool user setexpiry svc-selfservice --noexpiry
 Type its name and password in **Account** and **Its password**.
 
 **The OUs whose users may use it.** Tick them. Their sub-OUs are included. Everyone else
-gets the same answer as a wrong password.
+gets the same answer as a wrong password. The built-in *Users* container, where users go
+unless you choose an OU, can be ticked too.
+
+!!! warning "Admins in the places you tick"
+    Admin accounts can never use self-service, but the rights its account is given cover
+    every user in those places, admins too: Samba does not take them off admin accounts, as
+    Windows does. With SSH keys allowed, whoever got hold of that account's password could
+    add a key to an admin and sign in to Linux servers as them. *Users* always holds
+    Administrator. If you allow SSH keys, it is safer to move people to an OU with no admins
+    in it and tick that.
 
 **`ldaps://`.** People's passwords go from self-service to the DC, so the server must have
 an `ldaps://` address in EasyDC. Self-service keeps the address, and the *Skip TLS* setting,
@@ -45,7 +54,9 @@ user objects in the chosen OUs, the second on the *Password Settings Container*,
 admins may read a policy's settings otherwise. Without it, self-service would not know a
 lockout limit set for a group. The [Delegation](managing.md#delegation) page shows the
 rights on the OUs afterwards as *Self-service: phone, mobile and office* and
-*Self-service: SSH keys*. Changing a password with the current one needs no right of its
+*Self-service: SSH keys*. It lists OUs only: to take away rights given on *Users*, use the
+container's **Security** tab in Active Directory Users and Computers, or delete the account.
+Changing a password with the current one needs no right of its
 own. Then tick **Turn self-service on for this domain** and save again. Once it is on, a
 change that needs rights the account lacks, such as another OU, is saved and stays on: the
 page says what is missing, and people in that OU can sign in and change their password, but
