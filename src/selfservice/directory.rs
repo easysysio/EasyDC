@@ -263,7 +263,11 @@ fn first_value(dn: &str) -> String {
 
 /// What every user has. Missing, they could not be read, and the checks
 /// that use them would pass when they should not.
-const REQUIRED: [&str; 5] = ["userAccountControl", "msDS-User-Account-Control-Computed", "accountExpires", "pwdLastSet", "badPwdCount"];
+///
+/// Not badPwdCount: DCs do not replicate it, so a DC has none for a user
+/// made on another DC until it counts a wrong password itself. Missing, it
+/// is 0. Self-service's own count still stops short of the lockout limit.
+const REQUIRED: [&str; 4] = ["userAccountControl", "msDS-User-Account-Control-Computed", "accountExpires", "pwdLastSet"];
 
 fn never(ticks: i64) -> bool {
     ticks <= 0 || ticks == i64::MAX
@@ -613,6 +617,9 @@ mod tests {
             let some: Vec<_> = all.iter().copied().filter(|(k, _)| *k != missing).collect();
             assert!(user_from(entry(&some)).unwrap_err().contains(missing), "{missing}");
         }
+        // Not replicated: a user made on another DC has none here.
+        let uncounted: Vec<_> = all.iter().copied().filter(|(k, _)| *k != "badPwdCount").collect();
+        assert_eq!(user_from(entry(&uncounted)).unwrap().unwrap().bad_pwd_count, 0);
         let mut gone = all;
         gone[0] = ("userAccountControl", "514");
         assert!(user_from(entry(&gone)).unwrap().unwrap().closed(0), "disabled");

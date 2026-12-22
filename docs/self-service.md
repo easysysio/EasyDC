@@ -128,7 +128,7 @@ case its clock is behind EasyDC's.
 account that may not use self-service all get the same message, after the same time, and
 are paused after as many tries. When the DC cannot be reached, the page only says so; the
 DC's own words go to EasyDC's log. If self-service's account cannot read a user's account
-details, such as the count of wrong passwords, it tries no password for that user.
+details, such as whether the account is locked, it tries no password for that user.
 
 **No key in the hour after a change.** For an hour after a password is changed, Samba still
 takes the old one. Whoever knew the old password could use that hour to add a key that
