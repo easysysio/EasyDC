@@ -10,8 +10,14 @@ pub const IDLE: i64 = 15 * 60;
 /// …and this long after sign-in, however busy.
 pub const MAX_AGE: i64 = 60 * 60;
 /// The cookie's name. Browsers send cookies to every port of a host, so it
-/// must differ from EasyDC's `session`.
-pub const COOKIE: &str = "easydc_self_service";
+/// must differ from EasyDC's `session`. `__Host-`: browsers take it only
+/// over HTTPS, for this host alone, so another host in the domain cannot
+/// set one here.
+pub const COOKIE: &str = "__Host-easydc_self_service";
+
+/// A session's pwdLastSet when it could not be read back after a change
+/// made here: the next request takes the DC's.
+pub const UNKNOWN_PWD_LAST_SET: i64 = -1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
@@ -135,20 +141,47 @@ pub async fn changed_password(pool: &SqlitePool, token: &str, s: &Session, pwd_l
         .await;
 }
 
+/// The pwdLastSet a session had as [`UNKNOWN_PWD_LAST_SET`], read at last.
+pub async fn learned_pwd_last_set(pool: &SqlitePool, token: &str, pwd_last_set: i64) {
+    let _ = sqlx::query("UPDATE self_service_sessions SET pwd_last_set = ? WHERE token_hash = ? AND pwd_last_set = ?")
+        .bind(pwd_last_set)
+        .bind(hash(token))
+        .bind(UNKNOWN_PWD_LAST_SET)
+        .execute(pool)
+        .await;
+}
+
 /// When the server is removed from EasyDC, or self-service turned off.
 pub async fn end_all(pool: &SqlitePool, server_id: i64) {
     let _ = sqlx::query("DELETE FROM self_service_sessions WHERE server_id = ?").bind(server_id).execute(pool).await;
 }
 
-pub fn token(headers: &HeaderMap) -> Option<String> {
+/// Every self-service token the browser sent. Usually one; more if another
+/// page on this host set one too, so the caller tries each, rather than
+/// whichever came first.
+pub fn tokens(headers: &HeaderMap) -> Vec<String> {
     let prefix = format!("{COOKIE}=");
-    headers
+    let mut out: Vec<String> = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|s| s.trim().strip_prefix(&prefix).map(String::from))
+        .filter_map(|s| s.trim().strip_prefix(&prefix).map(String::from))
         .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    out.dedup();
+    out.truncate(4);
+    out
+}
+
+/// The session of the first token that has one, and that token.
+pub async fn find_any(pool: &SqlitePool, tokens: &[String]) -> Option<(String, Session)> {
+    for t in tokens {
+        if let Some(s) = find(pool, t).await {
+            return Some((t.clone(), s));
+        }
+    }
+    None
 }
 
 /// The cookie. Always Secure: self-service is only served over HTTPS.
@@ -158,7 +191,8 @@ pub fn cookie(token: &str) -> HeaderValue {
 }
 
 pub fn clear_cookie() -> HeaderValue {
-    HeaderValue::from_static("easydc_self_service=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0")
+    HeaderValue::from_str(&format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0"))
+        .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 #[cfg(test)]
@@ -211,11 +245,29 @@ mod tests {
         let t = "a".repeat(64);
         let mut h = HeaderMap::new();
         h.insert(header::COOKIE, HeaderValue::from_str(&format!("session=x; {COOKIE}={t}")).unwrap());
-        assert_eq!(token(&h), Some(t.clone()));
+        assert_eq!(tokens(&h), vec![t.clone()]);
         h.insert(header::COOKIE, HeaderValue::from_static("session=aaaa"));
-        assert_eq!(token(&h), None, "EasyDC's own cookie is not self-service's");
+        assert!(tokens(&h).is_empty(), "EasyDC's own cookie is not self-service's");
         let c = cookie(&t);
-        assert!(c.to_str().unwrap().contains("HttpOnly; SameSite=Strict; Secure"));
-        assert!(!c.to_str().unwrap().starts_with("session="));
+        assert!(c.to_str().unwrap().starts_with("__Host-easydc_self_service="));
+        assert!(c.to_str().unwrap().contains("Path=/; HttpOnly; SameSite=Strict; Secure") && !c.to_str().unwrap().contains("Domain"));
+        assert!(clear_cookie().to_str().unwrap().starts_with("__Host-easydc_self_service=;"));
+    }
+
+    #[tokio::test]
+    async fn a_second_cookie_does_not_hide_the_session() {
+        let pool = pool().await;
+        let mine = start(&pool, &session("g1", 1000)).await.unwrap();
+        let planted = "b".repeat(64);
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_str(&format!("{COOKIE}={planted}; {COOKIE}={mine}")).unwrap());
+        assert_eq!(tokens(&h).len(), 2);
+        assert_eq!(find_any(&pool, &tokens(&h)).await.map(|(t, _)| t), Some(mine.clone()));
+        let unknown = Session { pwd_last_set: UNKNOWN_PWD_LAST_SET, ..session("g1", 1000) };
+        let t = start(&pool, &unknown).await.unwrap();
+        learned_pwd_last_set(&pool, &t, 55).await;
+        assert_eq!(find(&pool, &t).await.unwrap().pwd_last_set, 55);
+        learned_pwd_last_set(&pool, &t, 66).await;
+        assert_eq!(find(&pool, &t).await.unwrap().pwd_last_set, 55, "only once");
     }
 }

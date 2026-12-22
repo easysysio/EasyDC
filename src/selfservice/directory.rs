@@ -477,6 +477,8 @@ pub enum Change {
     Rules(String),
     Locked,
     NotAllowed,
+    /// Refused for another reason: the DC's words.
+    Other(String),
 }
 
 fn utf16_quoted(p: &str) -> Vec<u8> {
@@ -509,7 +511,7 @@ fn change_result(rc: u32, text: &str) -> Change {
         _ if text.contains("0000052D") || text.contains("0000052d") => Change::Rules(rule_words(text)),
         50 => Change::NotAllowed,
         _ if text.contains("00000005") => Change::NotAllowed,
-        _ => Change::Rules(format!("The DC refused the new password ({}).", ldap::dc_text(text))),
+        _ => Change::Other(ldap::dc_text(text).to_string()),
     }
 }
 

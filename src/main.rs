@@ -360,7 +360,7 @@ async fn main() {
         println!("EasyDC running on https://{addr} (plain HTTP is redirected)");
         println!("Certificate SHA-256: {}", info.fingerprint);
         tokio::spawn(tls::renew_generated(state.db.clone(), live.clone()));
-        tls::serve(listener, app, live).await;
+        tls::serve(listener, app, live, true).await;
         return;
     }
     println!("EasyDC running on http://{addr} (EASYDC_TLS=off)");
@@ -387,7 +387,7 @@ async fn start_self_service(port: u16, site: Router, live: Option<Arc<tls::Live>
     match live {
         Some(live) => {
             println!("Self-service on https://{addr}, for the domains it is turned on for");
-            tokio::spawn(tls::serve(listener, site, live));
+            tokio::spawn(tls::serve(listener, site, live, false));
         }
         None => {
             println!("Self-service on http://{addr} (EASYDC_TLS=off: it needs a proxy that serves HTTPS)");

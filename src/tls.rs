@@ -379,8 +379,11 @@ pub async fn renew_generated(pool: SqlitePool, live: Arc<Live>) {
 
 // ── the port ──────────────────────────────────────────────────────────────────
 
-/// Accepts connections until the listener fails for good.
-pub async fn serve(listener: TcpListener, app: Router, live: Arc<Live>) {
+/// Accepts connections until the listener fails for good. Plain HTTP is
+/// redirected to HTTPS if `redirect_plain`; otherwise it goes to `app`,
+/// which decides (self-service refuses it: a redirect would come after the
+/// password had already been sent in the clear).
+pub async fn serve(listener: TcpListener, app: Router, live: Arc<Live>, redirect_plain: bool) {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -392,11 +395,11 @@ pub async fn serve(listener: TcpListener, app: Router, live: Arc<Live>) {
             }
         };
         let (app, live) = (app.clone(), live.clone());
-        tokio::spawn(async move { connection(stream, peer, app, live).await });
+        tokio::spawn(async move { connection(stream, peer, app, live, redirect_plain).await });
     }
 }
 
-async fn connection(stream: TcpStream, peer: SocketAddr, app: Router, live: Arc<Live>) {
+async fn connection(stream: TcpStream, peer: SocketAddr, app: Router, live: Arc<Live>, redirect_plain: bool) {
     let _ = stream.set_nodelay(true);
     let mut first = [0u8; 1];
     let peeked = tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await;
@@ -404,7 +407,7 @@ async fn connection(stream: TcpStream, peer: SocketAddr, app: Router, live: Arc<
         return;
     }
     if first[0] != FIRST_BYTE_OF_TLS {
-        return http(stream, peer, app, false).await;
+        return http(stream, peer, app, false, redirect_plain).await;
     }
     let acceptor = live.acceptor();
     let Ok(ssl) = Ssl::new(acceptor.context()) else { return };
@@ -413,10 +416,10 @@ async fn connection(stream: TcpStream, peer: SocketAddr, app: Router, live: Arc<
     if !matches!(tokio::time::timeout(HANDSHAKE_TIMEOUT, Pin::new(&mut tls).accept()).await, Ok(Ok(()))) {
         return;
     }
-    http(tls, peer, app, true).await;
+    http(tls, peer, app, true, redirect_plain).await;
 }
 
-async fn http<S>(io: S, peer: SocketAddr, app: Router, over_tls: bool)
+async fn http<S>(io: S, peer: SocketAddr, app: Router, over_tls: bool, redirect_plain: bool)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -430,7 +433,9 @@ where
                 // Overwrites whatever the client sent: this is what makes the
                 // session cookie Secure.
                 request.headers_mut().insert("x-forwarded-proto", HeaderValue::from_static("https"));
-            } else if let Some(answer) = answer_plain(request.headers(), request.uri()) {
+            } else if redirect_plain
+                && let Some(answer) = answer_plain(request.headers(), request.uri())
+            {
                 return Ok::<_, Infallible>(answer);
             }
             app.call(request).await
@@ -635,7 +640,7 @@ mod tests {
         let live = Arc::new(Live::new(&generate(Some("first")).unwrap()).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve(listener, app, live.clone()));
+        tokio::spawn(serve(listener, app.clone(), live.clone(), true));
 
         let req = |path: &str, extra: &str| format!("GET {path} HTTP/1.1\r\nHost: easydc:{port}\r\n{extra}Connection: close\r\n\r\n");
 
@@ -656,5 +661,14 @@ mod tests {
         live.set(&generate(Some("second")).unwrap()).unwrap();
         let (_, name) = over_tls(port, &req("/", "")).await;
         assert_eq!(name, "second", "a new certificate applies to the next connection");
+
+        // Self-service's port: plain HTTP is not redirected but left to the
+        // site, which refuses it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve(listener, app, live, false));
+        let req = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: easydc:{port}\r\nConnection: close\r\n\r\n");
+        let r = plain(port, &req("/")).await;
+        assert!(r.starts_with("HTTP/1.1 200") && r.contains("secure=false"), "{r}");
     }
 }

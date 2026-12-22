@@ -117,6 +117,15 @@ const LOCKED: &str = "This account is locked after too many wrong passwords. It 
     or the help desk can unlock it.";
 const NOT_ALLOWED: &str = "This account may not change its own password. Ask the help desk.";
 
+/// What the page says when the DC could not be asked. The DC's own words go
+/// to EasyDC's log, not to whoever is at the page, who may not be signed in.
+const UNREACHABLE: &str = "Self-service could not reach the domain just now. Try again in a minute.";
+
+fn unreachable(e: &str) -> String {
+    tracing::warn!("self-service: {e}");
+    UNREACHABLE.into()
+}
+
 fn wait_text(secs: i64) -> String {
     format!("Too many wrong passwords. Wait {}, then try again.", guard::minutes(secs))
 }
@@ -262,7 +271,7 @@ fn lookup_message(l: &Lookup, domains: &[String]) -> String {
         Lookup::Found(_) | Lookup::Refused => REFUSED.to_string(),
         Lookup::Wait(w) => wait_text(*w),
         Lookup::NeedDomain => format!("Type your name with your domain, such as name@{}.", domains.first().map_or("domain", |d| d.as_str())),
-        Lookup::Unavailable(e) => format!("Self-service could not reach the domain just now. Try again in a minute. ({e})"),
+        Lookup::Unavailable(e) => unreachable(e),
     }
 }
 
@@ -345,7 +354,7 @@ async fn sign_in(
                 };
                 match session::start(&state.db, &s).await {
                     Ok(token) => SignedIn::Session(token),
-                    Err(e) => SignedIn::Refused(format!("Self-service could not start a session: {e}")),
+                    Err(e) => SignedIn::Refused(unreachable(&format!("could not start a session: {e}"))),
                 }
             }
             Ok(Bind::MustChange(expired)) => {
@@ -406,6 +415,8 @@ fn first_look(f: &PasswordForm) -> Option<&'static str> {
 }
 
 enum Changed {
+    /// The account's new pwdLastSet, or [`session::UNKNOWN_PWD_LAST_SET`]
+    /// if it could not be read back.
     Done(i64),
     Refused(String),
 }
@@ -419,10 +430,16 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
         Ok(Change::Done) => {
             guard::succeeded(&found.key);
             // Read back from the same DC, which has the new password at once.
-            match directory::user_by_guid(&mut found.conn, &found.base_dn, &found.user.guid).await {
-                Ok(Some(u)) => Changed::Done(u.pwd_last_set),
-                _ => Changed::Done(found.user.pwd_last_set),
+            // If it cannot be, the next request reads it: the old value would
+            // end the session at once, as if the password had changed elsewhere.
+            let mut learned = session::UNKNOWN_PWD_LAST_SET;
+            for _ in 0..2 {
+                if let Ok(Some(u)) = directory::user_by_guid(&mut found.conn, &found.base_dn, &found.user.guid).await {
+                    learned = u.pwd_last_set;
+                    break;
+                }
             }
+            Changed::Done(learned)
         }
         Ok(Change::WrongOld) => {
             guard::failed(&found.key, Some(rules), addr, now);
@@ -438,7 +455,12 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
             Changed::Refused(LOCKED.into())
         }
         Ok(Change::NotAllowed) => Changed::Refused(NOT_ALLOWED.into()),
-        Err(e) => Changed::Refused(format!("Self-service could not reach the domain just now. Try again in a minute. ({e})")),
+        Ok(Change::Other(dc)) if signed_in => Changed::Refused(format!("The DC refused the new password ({dc}).")),
+        Ok(Change::Other(dc)) => {
+            tracing::warn!("self-service: the DC refused {}'s new password: {dc}", found.user.name);
+            Changed::Refused("The DC refused the new password.".into())
+        }
+        Err(e) => Changed::Refused(unreachable(e)),
     };
     // The audit log is for admins: it names the reason the page keeps vague.
     let logged: Result<(), String> = match (&outcome, &result) {
@@ -446,6 +468,8 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
         (_, Ok(Change::WrongOld)) => Err("The current password typed was wrong.".into()),
         (_, Ok(Change::Locked)) => Err("The account is locked.".into()),
         (_, Ok(Change::NotAllowed)) => Err("The account may not change its own password.".into()),
+        (_, Ok(Change::Other(dc))) => Err(format!("The DC refused the new password ({dc}).")),
+        (_, Err(e)) => Err(e.clone()),
         (Changed::Refused(why), _) => Err(why.clone()),
     };
     let actor = format!("{} (self-service)", found.user.name);
@@ -490,7 +514,10 @@ async fn change_at_sign_in(
                     created_at: now,
                     last_seen: now,
                 };
-                session::start(&state.db, &s).await.map_err(|e| format!("Your password was changed. Sign in with the new one. ({e})"))
+                session::start(&state.db, &s).await.map_err(|e| {
+                    tracing::warn!("self-service: could not start a session: {e}");
+                    "Your password was changed. Sign in with the new one.".to_string()
+                })
             }
             Changed::Refused(why) => Err(format!("{why}{}", rules_hint(&why, &t.policy))),
         }
@@ -547,8 +574,11 @@ async fn me(state: &SsState, headers: &HeaderMap) -> Result<Me, Box<Response>> {
         r.headers_mut().insert(header::SET_COOKIE, session::clear_cookie());
         r
     };
-    let Some(token) = session::token(headers) else { return Err(Box::new(Redirect::to("/sign-in").into_response())) };
-    let Some(s) = session::find(&state.db, &token).await else { return Err(Box::new(to_sign_in(true))) };
+    let tokens = session::tokens(headers);
+    if tokens.is_empty() {
+        return Err(Box::new(Redirect::to("/sign-in").into_response()));
+    }
+    let Some((token, mut s)) = session::find_any(&state.db, &tokens).await else { return Err(Box::new(to_sign_in(true))) };
     let now = db::unix_now();
     let end = || async {
         session::end(&state.db, &token).await;
@@ -563,20 +593,31 @@ async fn me(state: &SsState, headers: &HeaderMap) -> Result<Me, Box<Response>> {
         Ok(c) => c,
         Err(e) => {
             let mut ctx = Context::new();
-            ctx.insert("error", &format!("Self-service could not reach the domain just now. Try again in a minute. ({e})"));
+            ctx.insert("error", &unreachable(&e));
             return Err(Box::new(render(state, "ss_closed.html", &ctx)));
         }
     };
+    // A change made here whose result could not be read back: the DC's
+    // value now is the one it made.
+    let learning = s.pwd_last_set == session::UNKNOWN_PWD_LAST_SET && s.changed_here > 0;
     let user = match directory::user_by_guid(&mut conn, &base_dn, &s.guid).await {
-        Ok(Some(u)) if !u.closed(now) && domain.settings.covers(&u.dn) && u.pwd_last_set == s.pwd_last_set => u,
+        Ok(Some(u))
+            if !u.closed(now) && domain.settings.covers(&u.dn) && (u.pwd_last_set == s.pwd_last_set || (learning && u.pwd_last_set > 0)) =>
+        {
+            u
+        }
         Ok(_) => return Err(Box::new(end().await)),
         // The DC did not answer: the session is still good.
         Err(e) => {
             let mut ctx = Context::new();
-            ctx.insert("error", &format!("Self-service could not reach the domain just now. Try again in a minute. ({e})"));
+            ctx.insert("error", &unreachable(&e));
             return Err(Box::new(render(state, "ss_closed.html", &ctx)));
         }
     };
+    if learning {
+        session::learned_pwd_last_set(&state.db, &token, user.pwd_last_set).await;
+        s.pwd_last_set = user.pwd_last_set;
+    }
     if now - s.last_seen >= 60 {
         session::touch(&state.db, &token, now).await;
     }
@@ -643,7 +684,10 @@ async fn show_home(state: &SsState, me: &mut Me, done: Option<&str>, error: Opti
     if f.domain.settings.ssh_keys {
         match crate::sshkey::list(&mut f.conn, &f.user.dn).await {
             Ok(keys) => ctx.insert("keys", &keys),
-            Err(e) => ctx.insert("keys_error", &format!("Your SSH keys could not be read just now. ({e})")),
+            Err(e) => {
+                tracing::warn!("self-service: the SSH keys of {} could not be read: {e}", f.user.name);
+                ctx.insert("keys_error", "Your SSH keys could not be read just now. Try again in a minute.");
+            }
         }
         if let Some(until) = closed {
             ctx.insert("keys_closed_until", &crate::replication::utc(until));
@@ -703,7 +747,7 @@ async fn still_allowed(me: &mut Me) -> Result<(), String> {
     match directory::may_use(&mut f.conn, &f.base_dn, &f.domain, &f.user).await {
         Ok(true) => Ok(()),
         Ok(false) => Err("This account can no longer use self-service. Ask the help desk.".into()),
-        Err(e) => Err(format!("Self-service could not reach the domain just now. Try again in a minute. ({e})")),
+        Err(e) => Err(unreachable(&e)),
     }
 }
 
@@ -837,7 +881,7 @@ async fn remove_key(State(state): State<SsState>, headers: HeaderMap, Form(f): F
 }
 
 async fn sign_out(State(state): State<SsState>, headers: HeaderMap) -> Response {
-    if let Some(token) = session::token(&headers) {
+    for token in session::tokens(&headers) {
         session::end(&state.db, &token).await;
     }
     let mut r = Redirect::to("/sign-in?out=1").into_response();
