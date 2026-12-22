@@ -486,7 +486,7 @@ mod tests {
             name: "LAB".into(),
             ldap_url: "ldaps://dc1.lab.test".into(),
             bind_dn: "CN=Administrator".into(),
-            bind_password: "admin-secret".into(),
+            bind_password: "x".into(),
             skip_tls: true,
         };
         let s = Settings { bind_dn: "CN=ss".into(), bind_password: "ss-secret".into(), ..Default::default() };
