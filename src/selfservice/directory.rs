@@ -175,9 +175,11 @@ pub struct User {
     pub phone: String,
     pub mobile: String,
     pub office: String,
+    /// The manager's name, from their DN.
+    pub manager: String,
 }
 
-const USER_ATTRS: [&str; 19] = [
+const USER_ATTRS: [&str; 20] = [
     "objectGUID",
     "sAMAccountName",
     "displayName",
@@ -196,6 +198,7 @@ const USER_ATTRS: [&str; 19] = [
     "telephoneNumber",
     "mobile",
     "physicalDeliveryOfficeName",
+    "manager",
     "objectClass",
 ];
 
@@ -215,6 +218,25 @@ fn guid_filter(hex: &str) -> Option<String> {
         return None;
     }
     Some((0..32).step_by(2).map(|i| format!("\\{}", &hex[i..i + 2])).collect())
+}
+
+/// `Ann Smith` from `CN=Ann Smith,OU=Staff,DC=lab,DC=test`.
+fn first_value(dn: &str) -> String {
+    let mut out = String::new();
+    let mut chars = dn.chars();
+    let mut seen_equals = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            ',' => break,
+            '=' if !seen_equals => {
+                seen_equals = true;
+                out.clear();
+            }
+            c => out.push(c),
+        }
+    }
+    if seen_equals { out } else { String::new() }
 }
 
 fn user_from(e: SearchEntry) -> Option<User> {
@@ -243,6 +265,7 @@ fn user_from(e: SearchEntry) -> Option<User> {
         phone: ldap::attr(&e, "telephoneNumber"),
         mobile: ldap::attr(&e, "mobile"),
         office: ldap::attr(&e, "physicalDeliveryOfficeName"),
+        manager: first_value(&ldap::attr(&e, "manager")),
         dn: e.dn,
     })
 }
@@ -294,6 +317,51 @@ pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &U
         return Ok(false);
     }
     Ok(Powerful::read(conn, base_dn).await?.reason(conn, &user.dn).await?.is_none())
+}
+
+// ── details ──────────────────────────────────────────────────────────────────
+
+/// The details people change themselves: (label, attribute, longest).
+pub const DETAILS: [(&str, &str, usize); 3] =
+    [("Phone", "telephoneNumber", 64), ("Mobile", "mobile", 64), ("Office", "physicalDeliveryOfficeName", 128)];
+
+/// The changes to make, from what was typed and what the user has now: only
+/// what differs, an empty field clearing it. The labels of what changes.
+/// The changes to send, and the labels of the fields they change.
+pub type DetailChanges = (Vec<Mod<Vec<u8>>>, Vec<&'static str>);
+
+pub fn detail_changes(user: &User, typed: [&str; 3]) -> Result<DetailChanges, String> {
+    let now = [&user.phone, &user.mobile, &user.office];
+    let mut mods = Vec::new();
+    let mut labels = Vec::new();
+    for (((label, attr, longest), new), old) in DETAILS.iter().zip(typed).zip(now) {
+        let new = new.trim();
+        if new.chars().count() > *longest {
+            return Err(format!("{label} can be at most {longest} characters."));
+        }
+        if new.chars().any(char::is_control) {
+            return Err(format!("{label} cannot hold line breaks or tabs."));
+        }
+        if new == old.as_str() {
+            continue;
+        }
+        let name = attr.as_bytes().to_vec();
+        mods.push(if new.is_empty() { Mod::Delete(name, HashSet::new()) } else { Mod::Replace(name, HashSet::from([new.as_bytes().to_vec()])) });
+        labels.push(*label);
+    }
+    Ok((mods, labels))
+}
+
+pub async fn save_details(conn: &mut ldap3::Ldap, dn: &str, mods: Vec<Mod<Vec<u8>>>) -> LdapResult<()> {
+    if mods.is_empty() {
+        return Ok(());
+    }
+    let res = conn.with_timeout(OP_TIMEOUT).modify(dn, mods).await.map_err(ldap::ldap_err)?;
+    match res.rc {
+        0 => Ok(()),
+        50 => Err("Self-service may not change your details: an admin has to give its account that right again. Ask the help desk.".into()),
+        _ => Err(ldap::refused("Could not save your details", "your account", &res)),
+    }
 }
 
 // ── passwords ────────────────────────────────────────────────────────────────
@@ -436,6 +504,21 @@ mod tests {
         let upn = candidates(&two, &Typed::At("ann".into(), "example.com".into())).await;
         assert_eq!(upn.len(), 2, "another suffix is a user principal name, in any domain");
         assert!(!upn[0].1.contains("sAMAccountName"));
+    }
+
+    #[test]
+    fn only_details_that_differ_are_changed() {
+        let user = User { phone: "100".into(), mobile: String::new(), office: "B2".into(), ..Default::default() };
+        let (mods, labels) = detail_changes(&user, [" 100 ", "050-1234", ""]).unwrap();
+        assert_eq!(labels, ["Mobile", "Office"]);
+        assert!(matches!(&mods[0], Mod::Replace(a, v) if a == b"mobile" && v.contains(&b"050-1234".to_vec())));
+        assert!(matches!(&mods[1], Mod::Delete(a, v) if a == b"physicalDeliveryOfficeName" && v.is_empty()));
+        assert!(detail_changes(&user, ["100", "", "B2"]).unwrap().0.is_empty());
+        assert!(detail_changes(&user, [&"1".repeat(65), "", ""]).unwrap_err().contains("at most 64"));
+        assert!(detail_changes(&user, ["1\n2", "", ""]).unwrap_err().contains("line breaks"));
+        assert_eq!(first_value("CN=Ann Smith,OU=Staff,DC=lab,DC=test"), "Ann Smith");
+        assert_eq!(first_value(r"CN=Smith\, Ann,OU=Staff,DC=lab,DC=test"), "Smith, Ann");
+        assert_eq!(first_value(""), "");
     }
 
     #[test]

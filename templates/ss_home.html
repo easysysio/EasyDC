@@ -54,6 +54,86 @@
                 </form>
             </div>
         </div>
+
+        <div class="card shadow-sm mb-4">
+            <div class="card-body p-4">
+                <h2 class="h5 mb-3">Your details</h2>
+                <dl class="row small mb-3">
+                    <dt class="col-sm-4 text-muted fw-normal">Name</dt><dd class="col-sm-8">{% if user.display_name %}{{ user.display_name }}{% else %}<span class="text-muted">-</span>{% endif %}</dd>
+                    <dt class="col-sm-4 text-muted fw-normal">Email</dt><dd class="col-sm-8 text-break">{% if user.email %}{{ user.email }}{% else %}<span class="text-muted">-</span>{% endif %}</dd>
+                    <dt class="col-sm-4 text-muted fw-normal">Job title</dt><dd class="col-sm-8">{% if user.title %}{{ user.title }}{% else %}<span class="text-muted">-</span>{% endif %}</dd>
+                    <dt class="col-sm-4 text-muted fw-normal">Department</dt><dd class="col-sm-8">{% if user.department %}{{ user.department }}{% else %}<span class="text-muted">-</span>{% endif %}</dd>
+                    <dt class="col-sm-4 text-muted fw-normal">Manager</dt><dd class="col-sm-8">{% if user.manager %}{{ user.manager }}{% else %}<span class="text-muted">-</span>{% endif %}</dd>
+                </dl>
+                <p class="small text-muted">The help desk changes these: other systems use them to tell who you are.</p>
+                <form method="post" action="/details" class="mw-28r">
+                    <div class="mb-3">
+                        <label for="ssPhone" class="form-label fw-medium">Phone</label>
+                        <input id="ssPhone" type="tel" name="phone" class="form-control" value="{{ user.phone }}" maxlength="64" autocomplete="tel">
+                    </div>
+                    <div class="mb-3">
+                        <label for="ssMobile" class="form-label fw-medium">Mobile</label>
+                        <input id="ssMobile" type="tel" name="mobile" class="form-control" value="{{ user.mobile }}" maxlength="64" autocomplete="tel">
+                    </div>
+                    <div class="mb-3">
+                        <label for="ssOffice" class="form-label fw-medium">Office</label>
+                        <input id="ssOffice" type="text" name="office" class="form-control" value="{{ user.office }}" maxlength="128">
+                    </div>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1" aria-hidden="true"></i> Save details</button>
+                </form>
+            </div>
+        </div>
+
+        {% if keys or keys_error %}
+        <div class="card shadow-sm mb-4">
+            <div class="card-body p-4">
+                <h2 class="h5 mb-1">SSH keys</h2>
+                <p class="small text-muted mb-3">These let you sign in to Linux servers that take keys from the directory, without a password. A key keeps working after your password changes, until it is removed here.</p>
+                {% if keys_error %}
+                <div class="alert alert-warning">{{ keys_error }}</div>
+                {% else %}
+                {% if keys | length == 0 %}
+                <p class="text-muted">You have no SSH keys.</p>
+                {% else %}
+                <ul class="list-group mb-3">
+                    {% for k in keys %}
+                    <li class="list-group-item d-flex flex-wrap align-items-center gap-2">
+                        <div class="me-auto min-w-0">
+                            <div class="fw-medium">{% if k.comment %}{{ k.comment }}{% else %}<span class="text-muted">No name</span>{% endif %} <span class="badge text-bg-secondary">{{ k.label }}</span></div>
+                            <div class="small font-monospace text-break text-muted">{{ k.fingerprint }}</div>
+                            {% if k.problem %}<div class="small text-warning"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>{{ k.problem }}</div>{% endif %}
+                        </div>
+                        <form method="post" action="/keys/remove">
+                            <input type="hidden" name="fingerprint" value="{{ k.fingerprint }}">
+                            <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash me-1" aria-hidden="true"></i> Remove<span class="visually-hidden"> {{ k.comment }} {{ k.fingerprint }}</span></button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+                {% if keys_closed_until %}
+                <div class="alert alert-info small mb-0"><i class="bi bi-clock-history me-1" aria-hidden="true"></i>
+                    Your password was changed less than an hour ago, and the old one still works until {{ keys_closed_until }}. Keys can be added after that, or right after you change your password here.</div>
+                {% elif keys | length >= max_keys %}
+                <p class="small text-muted mb-0">You have {{ max_keys }} keys, the most an account can have. Remove one to add another.</p>
+                {% else %}
+                <form method="post" action="/keys/add">
+                    <div class="mb-3">
+                        <label for="ssKey" class="form-label fw-medium">Add a key</label>
+                        <textarea id="ssKey" name="key" class="form-control font-monospace small" rows="3" required spellcheck="false" aria-describedby="ssKeyHelp" placeholder="ssh-ed25519 AAAA… name@laptop"></textarea>
+                        <div id="ssKeyHelp" class="form-text">The one line in your .pub file, such as ~/.ssh/id_ed25519.pub. Never the file without .pub: that one is private.</div>
+                    </div>
+                    <div class="mb-3 mw-28r">
+                        <label for="ssKeyPass" class="form-label fw-medium">Your password</label>
+                        <input id="ssKeyPass" type="password" name="password" class="form-control" required autocomplete="current-password">
+                    </div>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i> Add key</button>
+                </form>
+                {% endif %}
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
     </div>
 </div>
 {% endblock %}

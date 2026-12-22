@@ -66,6 +66,7 @@ const GP_OPTIONS: Named = Named { guid: "f30e3bbf-9ff0-11d1-b603-0000f80367c1", 
 const PHONE: Named = Named { guid: "bf967a49-0de6-11d0-a285-00aa003049e2", name: "telephoneNumber" };
 const MOBILE: Named = Named { guid: "f0f8ffa3-1191-11d0-a060-00aa006c33ed", name: "mobile" };
 const OFFICE: Named = Named { guid: "bf9679f7-0de6-11d0-a285-00aa003049e2", name: "physicalDeliveryOfficeName" };
+const OBJECT_CLASS: Named = Named { guid: "bf9679e5-0de6-11d0-a285-00aa003049e2", name: "objectClass" };
 /// Not Microsoft's: the schemaIDGUID in EasyDC's own `sshkey-attribute.ldif`.
 const SSH_PUBLIC_KEY: Named = Named { guid: "67c03072-1721-4fcd-bf6a-42341060d6fa", name: "sshPublicKey" };
 /// The Reset Password extended right.
@@ -171,7 +172,13 @@ pub const TASKS: [Task; 8] = [
         label: "Self-service: SSH keys",
         offered: false,
         does: "Add and remove the SSH keys of the users here, for people who change their own in self-service.",
-        grants: &[grant(READ_PROP | WRITE_PROP, BELOW, Some(SSH_PUBLIC_KEY), Some(USER))],
+        // A key goes in an auxiliary class, ldapPublicKey, that a user gets
+        // with their first key: Samba wants the right to write objectClass
+        // for that. It cannot take away a user's own class.
+        grants: &[
+            grant(READ_PROP | WRITE_PROP, BELOW, Some(SSH_PUBLIC_KEY), Some(USER)),
+            grant(READ_PROP | WRITE_PROP, BELOW, Some(OBJECT_CLASS), Some(USER)),
+        ],
     },
 ];
 

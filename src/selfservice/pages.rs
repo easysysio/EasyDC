@@ -35,6 +35,9 @@ pub fn router(state: SsState) -> Router {
         .route("/sign-in", get(sign_in_page).post(sign_in))
         .route("/sign-in/change", post(change_at_sign_in))
         .route("/password", post(change_password))
+        .route("/details", post(save_details))
+        .route("/keys/add", post(add_key))
+        .route("/keys/remove", post(remove_key))
         .route("/sign-out", post(sign_out))
         .route("/healthz", get(|| async { "ok" }))
         .route("/static/*path", get(crate::assets::serve))
@@ -525,6 +528,24 @@ async fn me(state: &SsState, headers: &HeaderMap) -> Result<Me, Box<Response>> {
 #[serde(default)]
 pub struct HomeQuery {
     changed: String,
+    saved: String,
+}
+
+fn done_message(q: &HomeQuery, keys: bool) -> Option<&'static str> {
+    if !q.changed.is_empty() {
+        return Some(if keys {
+            "Your password was changed. Use the new one everywhere from now on, on every computer and phone. \
+             SSH keys keep working after a password change: check yours below, and remove any you do not know."
+        } else {
+            "Your password was changed. Use the new one everywhere from now on, on every computer and phone."
+        });
+    }
+    match q.saved.as_str() {
+        "details" => Some("Your details were saved."),
+        "key" => Some("The key was added. Linux servers that take keys from the directory accept it within a few minutes."),
+        "key_removed" => Some("The key was removed. Linux servers stop accepting it within a few minutes."),
+        _ => None,
+    }
 }
 
 async fn home(State(state): State<SsState>, headers: HeaderMap, Query(q): Query<HomeQuery>) -> Response {
@@ -532,15 +553,40 @@ async fn home(State(state): State<SsState>, headers: HeaderMap, Query(q): Query<
         Ok(me) => me,
         Err(r) => return *r,
     };
-    let done = (!q.changed.is_empty()).then_some("Your password was changed. Use the new one everywhere from now on, on every computer and phone.");
+    let done = done_message(&q, me.found.domain.settings.ssh_keys);
     show_home(&state, &mut me, done, None).await
 }
 
+/// How long Samba still takes the old password after a change, its "old
+/// password allowed period": 60 minutes unless smb.conf says otherwise.
+const OLD_PASSWORD_HOUR: i64 = 60 * 60;
+
+/// Until when no key may be added: an hour after the password's last change,
+/// when whoever knew the old one could still have signed in with it. Not in
+/// the session that made that change, which typed the new one.
+fn keys_closed_until(user: &User, s: &Session, now: i64) -> Option<i64> {
+    let changed = directory::ticks_to_unix(user.pwd_last_set);
+    let until = changed + OLD_PASSWORD_HOUR;
+    (changed > 0 && now < until && s.changed_here == 0).then_some(until)
+}
+
 async fn show_home(state: &SsState, me: &mut Me, done: Option<&str>, error: Option<String>) -> Response {
+    let now = db::unix_now();
+    let closed = keys_closed_until(&me.found.user, &me.session, now);
     let f = &mut me.found;
     let mut ctx = Context::new();
     ctx.insert("user", &f.user);
     ctx.insert("domain", &f.domain.dns_name());
+    ctx.insert("max_keys", &crate::sshkey::MAX_KEYS);
+    if f.domain.settings.ssh_keys {
+        match crate::sshkey::list(&mut f.conn, &f.user.dn).await {
+            Ok(keys) => ctx.insert("keys", &keys),
+            Err(e) => ctx.insert("keys_error", &format!("Your SSH keys could not be read just now. ({e})")),
+        }
+        if let Some(until) = closed {
+            ctx.insert("keys_closed_until", &crate::replication::utc(until));
+        }
+    }
     if let Some(t) = f.user.expires {
         ctx.insert("expires", &crate::replication::utc(t));
     }
@@ -586,6 +632,142 @@ async fn change_password(
     match outcome {
         Ok(()) => Redirect::to("/?changed=1").into_response(),
         Err(why) => show_home(&state, &mut me, None, Some(why)).await,
+    }
+}
+
+/// Asked before every change: the account may still use self-service.
+async fn still_allowed(me: &mut Me) -> Result<(), String> {
+    let f = &mut me.found;
+    match directory::may_use(&mut f.conn, &f.base_dn, &f.domain, &f.user).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("This account can no longer use self-service. Ask the help desk.".into()),
+        Err(e) => Err(format!("Self-service could not reach the domain just now. Try again in a minute. ({e})")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DetailsForm {
+    phone: String,
+    mobile: String,
+    office: String,
+}
+
+async fn save_details(State(state): State<SsState>, headers: HeaderMap, Form(f): Form<DetailsForm>) -> Response {
+    let mut me = match me(&state, &headers).await {
+        Ok(me) => me,
+        Err(r) => return *r,
+    };
+    let result: Result<Vec<&str>, String> = async {
+        still_allowed(&mut me).await?;
+        let (mods, labels) = directory::detail_changes(&me.found.user, [&f.phone, &f.mobile, &f.office])?;
+        directory::save_details(&mut me.found.conn, &me.found.user.dn, mods).await?;
+        Ok(labels)
+    }
+    .await;
+    match result {
+        Ok(labels) if labels.is_empty() => Redirect::to("/?saved=details").into_response(),
+        Ok(labels) => {
+            let target = format!("{} ({})", me.found.user.dn, labels.join(", "));
+            log(&state.db, &me.found, "selfservice.details", &target, &Ok(())).await;
+            Redirect::to("/?saved=details").into_response()
+        }
+        Err(e) => {
+            log(&state.db, &me.found, "selfservice.details", &me.found.user.dn.clone(), &Err(e.clone())).await;
+            show_home(&state, &mut me, None, Some(e)).await
+        }
+    }
+}
+
+async fn log(db: &SqlitePool, f: &Found, action: &str, target: &str, result: &Result<(), String>) {
+    let actor = format!("{} (self-service)", f.user.name);
+    db::log_action(db, &actor, action, target, Some(f.domain.server.id), result).await;
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct AddKeyForm {
+    key: String,
+    password: String,
+}
+
+async fn add_key(
+    State(state): State<SsState>,
+    headers: HeaderMap,
+    info: Option<ConnectInfo<SocketAddr>>,
+    Form(f): Form<AddKeyForm>,
+) -> Response {
+    let mut me = match me(&state, &headers).await {
+        Ok(me) => me,
+        Err(r) => return *r,
+    };
+    if !me.found.domain.settings.ssh_keys {
+        return Redirect::to("/").into_response();
+    }
+    let addr = address(&info);
+    let result: Result<crate::sshkey::Key, String> = in_steady_time(async {
+        let now = db::unix_now();
+        if let Some(until) = keys_closed_until(&me.found.user, &me.session, now) {
+            return Err(format!(
+                "Your password was changed less than an hour ago, and the old one still works until {}. \
+                 Keys can be added after that, or right after you change your password here.",
+                crate::replication::utc(until)
+            ));
+        }
+        still_allowed(&mut me).await?;
+        // The password again: a key keeps working after the password changes.
+        let (rules, _) = may_try(&mut me.found, &addr, now).await.map_err(|l| lookup_message(&l, &[]))?;
+        let limited = me.found.domain.limited();
+        match directory::check_password(&limited, &me.found.url, &me.found.user.dn, &f.password).await? {
+            Bind::Right => guard::succeeded(&me.found.key),
+            Bind::Wrong => {
+                guard::failed(&me.found.key, Some(rules), &addr, now);
+                return Err("The password is wrong.".into());
+            }
+            Bind::Locked => return Err(LOCKED.into()),
+            Bind::MustChange(_) | Bind::Closed => return Err(REFUSED.into()),
+        }
+        crate::sshkey::add(&mut me.found.conn, &me.found.user.dn, "This account", &f.key).await
+    })
+    .await;
+    let target = match &result {
+        Ok(key) => format!("{} ({})", me.found.user.dn, key.fingerprint),
+        Err(_) => me.found.user.dn.clone(),
+    };
+    log(&state.db, &me.found, "selfservice.ssh_key_add", &target, &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
+    match result {
+        Ok(_) => Redirect::to("/?saved=key").into_response(),
+        Err(e) => show_home(&state, &mut me, None, Some(e)).await,
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct RemoveKeyForm {
+    fingerprint: String,
+}
+
+async fn remove_key(State(state): State<SsState>, headers: HeaderMap, Form(f): Form<RemoveKeyForm>) -> Response {
+    let mut me = match me(&state, &headers).await {
+        Ok(me) => me,
+        Err(r) => return *r,
+    };
+    if !me.found.domain.settings.ssh_keys {
+        return Redirect::to("/").into_response();
+    }
+    let result: Result<crate::sshkey::Key, String> = async {
+        still_allowed(&mut me).await?;
+        crate::sshkey::remove(&mut me.found.conn, &me.found.user.dn, "This account", f.fingerprint.trim()).await
+    }
+    .await;
+    let target = match &result {
+        Ok(key) => format!("{} ({})", me.found.user.dn, key.fingerprint),
+        Err(_) => me.found.user.dn.clone(),
+    };
+    log(&state.db, &me.found, "selfservice.ssh_key_remove", &target, &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
+    match result {
+        Ok(_) => Redirect::to("/?saved=key_removed").into_response(),
+        Err(e) => show_home(&state, &mut me, None, Some(e)).await,
     }
 }
 
@@ -705,6 +887,46 @@ mod tests {
             " The rules: at least 8 characters; three of capital letters, small letters, digits and symbols; not one of your last 24; kept at least 1 day before changing it again."
         );
         assert_eq!(rules_hint(REFUSED, &p), "");
+    }
+
+    #[test]
+    fn no_key_is_added_in_the_hour_the_old_password_still_works() {
+        // 2026-12-22 08:00 UTC, as AD stores it.
+        let changed_unix = 1_797_926_400;
+        let ticks = changed_unix * 10_000_000 + 116_444_736_000_000_000;
+        let user = User { pwd_last_set: ticks, ..Default::default() };
+        let s = Session { server_id: 1, guid: "g".into(), username: "ann".into(), pwd_last_set: ticks, changed_here: 0, created_at: 0, last_seen: 0 };
+        assert_eq!(keys_closed_until(&user, &s, changed_unix + 60), Some(changed_unix + 3600));
+        assert_eq!(keys_closed_until(&user, &s, changed_unix + 3600), None, "an hour later");
+        let here = Session { changed_here: changed_unix, ..s.clone() };
+        assert_eq!(keys_closed_until(&user, &here, changed_unix + 60), None, "the session that made the change typed the new one");
+        let must_change = User { pwd_last_set: 0, ..Default::default() };
+        assert_eq!(keys_closed_until(&must_change, &s, changed_unix), None);
+        let q = |changed: &str, saved: &str| HomeQuery { changed: changed.into(), saved: saved.into() };
+        assert!(done_message(&q("1", ""), true).unwrap().contains("check yours below"));
+        assert!(!done_message(&q("1", ""), false).unwrap().contains("SSH"));
+        assert_eq!(done_message(&q("", "details"), false), Some("Your details were saved."));
+        assert_eq!(done_message(&q("", "nonsense"), false), None);
+    }
+
+    #[test]
+    fn the_home_page_shows_details_and_keys() {
+        let t = tera();
+        let mut c = Context::new();
+        let user = directory::User { name: "ann".into(), phone: "100".into(), title: "Engineer".into(), manager: "Bob Boss".into(), ..Default::default() };
+        c.insert("user", &user);
+        c.insert("domain", "lab.test");
+        c.insert("max_keys", &20);
+        let html = t.render("ss_home.html", &c).unwrap();
+        assert!(html.contains(r#"name="phone" class="form-control" value="100""#) && html.contains("Engineer") && html.contains("Bob Boss"));
+        assert!(!html.contains("SSH keys"), "only where an admin allowed them");
+        let key = crate::sshkey::Key { kind: "ssh-ed25519".into(), label: "ED25519".into(), fingerprint: "SHA256:abc".into(), comment: "ann@laptop".into(), problem: None };
+        c.insert("keys", &vec![key]);
+        let html = t.render("ss_home.html", &c).unwrap();
+        assert!(html.contains("ann@laptop") && html.contains(r#"value="SHA256:abc""#) && html.contains(r#"action="/keys/add""#));
+        c.insert("keys_closed_until", "2026-12-22 09:00 UTC");
+        let html = t.render("ss_home.html", &c).unwrap();
+        assert!(html.contains("still works until 2026-12-22 09:00 UTC") && !html.contains(r#"action="/keys/add""#));
     }
 
     #[test]
