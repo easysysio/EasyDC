@@ -57,8 +57,7 @@ jobs:
   # The changes EasyDC makes, made on a real DC (src/dc_tests.rs). A throwaway
   # Samba AD DC is provisioned in a container for each version, from the
   # distribution's own packages: 4.19 as on Ubuntu 24.04, 4.22 on Debian 13
-  # and 4.23 on Ubuntu 26.04. Its LDAPS and SMB ports are published on
-  # 127.0.0.1, and its name points there, as a client would see it.
+  # and 4.23 on Ubuntu 26.04, by .github/scripts/samba-dc.sh.
   samba:
     name: Samba DC (${{ matrix.image }})
     if: github.event_name != 'schedule'
@@ -71,34 +70,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Started first: installing and provisioning takes about as long as
-      # building the tests. --privileged lets Samba keep the ACLs of SYSVOL
-      # in security.* extended attributes.
+      # building the tests.
       - name: Start the DC
-        env:
-          IMAGE: ${{ matrix.image }}
-        run: |
-          password="Ci-$(openssl rand -hex 8)-Dc1!"
-          echo "::add-mask::$password"
-          echo "EASYDC_TEST_DC_PASSWORD=$password" >> "$GITHUB_ENV"
-          echo "127.0.0.1 dc1.ci.test dc1" | sudo tee -a /etc/hosts
-          docker run -d --name dc --hostname dc1 --privileged \
-            -p 127.0.0.1:636:636 -p 127.0.0.1:445:445 \
-            -v "$GITHUB_WORKSPACE/src:/easydc:ro" \
-            -e ADMIN_PASSWORD="$password" "$IMAGE" bash -c '
-              set -e
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -q
-              apt-get install -y -q samba-ad-dc samba-ad-provision winbind ldb-tools
-              rm -f /etc/samba/smb.conf
-              samba-tool domain provision --realm=CI.TEST --domain=CI --server-role=dc \
-                --dns-backend=SAMBA_INTERNAL --host-name=dc1 --adminpass="$ADMIN_PASSWORD"
-              # The schema for sudo rules, added as the Sudo rules page says:
-              # the attributes, then the class, each in a run of its own.
-              for part in sudo-attributes sudo-class; do
-                sed "s/[$]{SCHEMADN}/CN=Schema,CN=Configuration,DC=ci,DC=test/g" /easydc/$part.ldif > /tmp/$part.ldif
-                ldbmodify -H /var/lib/samba/private/sam.ldb /tmp/$part.ldif --option="dsdb:schema update allowed"=true
-              done
-              exec samba --foreground --no-process-group --debug-stdout'
+        run: .github/scripts/samba-dc.sh start "${{ matrix.image }}"
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -107,27 +81,15 @@ jobs:
       - name: Build the tests
         run: cargo test --locked --no-run
 
-      # The DC makes its own certificate on its first start; LDAPS answers
-      # once it has.
       - name: Wait for the DC
-        run: |
-          for i in $(seq 1 90); do
-            if openssl s_client -connect 127.0.0.1:636 </dev/null >/dev/null 2>&1; then
-              docker exec dc samba --version
-              exit 0
-            fi
-            [ "$(docker inspect -f '{{.State.Running}}' dc)" = "true" ] || break
-            sleep 4
-          done
-          docker logs dc
-          echo "::error::The Samba DC did not start"
-          exit 1
+        run: .github/scripts/samba-dc.sh wait
 
       - name: Test against the DC
         env:
           EASYDC_TEST_DC: ldaps://dc1.ci.test
           EASYDC_TEST_DC_USER: CN=Administrator,CN=Users,DC=ci,DC=test
           EASYDC_TEST_DC_SUDO: "1"
+          EASYDC_TEST_DC_SSH_KEYS: "1"
         run: cargo test --locked dc_tests -- --ignored --test-threads=1
 
       - name: The DC's log

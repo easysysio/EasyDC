@@ -7,8 +7,10 @@
 # Method): SonarQube Cloud refuses a CI scan while it is on. The token is the
 # repository secret SONAR_TOKEN; what is scanned is in sonar-project.properties.
 #
-# Coverage comes from the unit tests (cargo test) run under cargo-llvm-cov.
-# The tests against a real Samba DC, in ci.yml, are not counted.
+# Coverage comes from the unit tests and the tests against a real Samba DC
+# (src/dc_tests.rs), both run under cargo-llvm-cov: much of EasyDC only runs
+# against a DC. The DC is the throwaway one ci.yml uses, from Ubuntu 24.04's
+# Samba.
 #
 # Each scan carries the version in Cargo.toml. With New Code set to "Previous
 # version" in SonarQube Cloud, the quality gate judges what changed since the
@@ -43,6 +45,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Started first: it takes about as long as building the tests.
+      - name: Start the DC
+        run: .github/scripts/samba-dc.sh start ubuntu:24.04
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: llvm-tools-preview
@@ -54,7 +60,21 @@ jobs:
           tool: cargo-llvm-cov
 
       - name: Unit tests with coverage
-        run: cargo llvm-cov --locked --lcov --output-path lcov.info
+        run: cargo llvm-cov --locked --no-report
+
+      - name: Wait for the DC
+        run: .github/scripts/samba-dc.sh wait
+
+      - name: Tests against the DC, with coverage
+        env:
+          EASYDC_TEST_DC: ldaps://dc1.ci.test
+          EASYDC_TEST_DC_USER: CN=Administrator,CN=Users,DC=ci,DC=test
+          EASYDC_TEST_DC_SUDO: "1"
+          EASYDC_TEST_DC_SSH_KEYS: "1"
+        run: cargo llvm-cov --locked --no-report -- dc_tests --ignored --test-threads=1
+
+      - name: Coverage of both
+        run: cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Cache SonarQube packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

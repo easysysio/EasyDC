@@ -14,8 +14,14 @@
 //! ```
 //!
 //! Each test works in an OU of its own, named "EasyDC test" and a random
-//! suffix, and removes it at the end, whether it passed or not. Never point
-//! them at a production domain.
+//! suffix, and removes it at the end, whether it passed or not. A few also
+//! make a password policy, or give self-service's account a right on the
+//! Password Settings Container, and remove those too. Never point them at a
+//! production domain.
+//!
+//! EASYDC_TEST_DC_SUDO and EASYDC_TEST_DC_SSH_KEYS make the tests of sudo
+//! rules and of self-service's SSH keys fail, rather than skip, when the DC
+//! lacks their schema, as CI's DC has them.
 
 use ldap3::{Scope, SearchEntry};
 
@@ -608,3 +614,5 @@ async fn a_sudo_rule_from_start_to_end() {
     })
     .await;
 }
+
+mod self_service;

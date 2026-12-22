@@ -689,6 +689,21 @@ async fn grant_to(
     Ok((name, t.label))
 }
 
+/// Take self-service's task `key` from the account with `sid` on `dn`, an OU
+/// or the Password Settings Container: what the DC tests use to leave the
+/// domain as they found it. Whether anything was there.
+#[cfg(test)]
+pub async fn revoke_task_from_account(conn: &mut ldap3::Ldap, dn: &str, sid: &[u8], key: &str) -> LdapResult<bool> {
+    let t = task(key)?;
+    let (_, mut d) = read_acl(conn, dn, SELF_SERVICE_PLACES).await?;
+    let gone = t.entries(sid);
+    if d.remove(|e| gone.iter().any(|g| g.same_grant(e))) == 0 {
+        return Ok(false);
+    }
+    write_ou(conn, dn, &d, &format!("\"{}\" was not taken away", t.label)).await?;
+    Ok(true)
+}
+
 /// Whether the schema's sshPublicKey is the one from EasyDC's own schema
 /// file, whose GUID self-service's SSH keys task names. Another schema
 /// file gives it another GUID, and the task could not be given.
