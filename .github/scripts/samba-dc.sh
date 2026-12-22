@@ -14,16 +14,17 @@ set -euo pipefail
 case "${1:-}" in
 start)
     image="$2"
-    password="Ci-$(openssl rand -hex 8)-Dc1!"
-    echo "::add-mask::$password"
-    echo "EASYDC_TEST_DC_PASSWORD=$password" >> "$GITHUB_ENV"
+    # Administrator's password: new on every run, and masked in the logs.
+    generated="Ci-$(openssl rand -hex 8)-Dc1!"
+    echo "::add-mask::$generated"
+    echo "EASYDC_TEST_DC_PASSWORD=$generated" >> "$GITHUB_ENV"
     echo "127.0.0.1 dc1.ci.test dc1" | sudo tee -a /etc/hosts
     # --privileged lets Samba keep the ACLs of SYSVOL in security.* extended
     # attributes.
     docker run -d --name dc --hostname dc1 --privileged \
         -p 127.0.0.1:636:636 -p 127.0.0.1:445:445 \
         -v "$GITHUB_WORKSPACE/src:/easydc:ro" \
-        -e ADMIN_PASSWORD="$password" "$image" bash -c '
+        -e ADMIN_PASSWORD="$generated" "$image" bash -c '
             set -e
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q
