@@ -211,6 +211,7 @@ mod tests {
         assert!(html.contains(r#"action="/servers/1/delegation/grant""#));
         assert!(html.contains(r#"data-needs="admin""#));
         assert!(html.contains(r#"value="gplinks""#));
+        assert!(!html.contains(r#"value="self_service"#), "self-service's tasks are given on its own page");
     }
 
     #[test]

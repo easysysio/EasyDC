@@ -7,6 +7,7 @@ pub mod ldap_mgmt;
 pub mod policy;
 pub mod replication;
 pub mod reports;
+pub mod self_service;
 pub mod servers;
 pub mod settings;
 pub mod setup;

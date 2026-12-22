@@ -186,7 +186,7 @@ fn ago(secs: i64) -> String {
     if secs < 10 { "just now".to_string() } else { format!("{} ago", span(secs)) }
 }
 
-fn utc(unix: i64) -> String {
+pub(crate) fn utc(unix: i64) -> String {
     let (y, m, d) = health::civil_from_days(unix.div_euclid(86_400));
     let s = unix.rem_euclid(86_400);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", s / 3600, s % 3600 / 60)

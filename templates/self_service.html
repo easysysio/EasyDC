@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Self-service - {{ server.name }} - EasyDC{% endblock %}
+{% block container_class %}container-fluid px-lg-4{% endblock %}
+{% block content %}
+
+<div class="page-head">
+    <div class="min-w-0">
+        <h1 class="page-title">Self-service</h1>
+        <div class="page-sub">A site of its own where this domain's users change their own password, phone, mobile and office, and if you allow it their SSH keys.
+            It has its own port, so a firewall can let users reach it and keep EasyDC itself closed to them.</div>
+    </div>
+</div>
+
+{% if error %}
+<div class="alert alert-danger"><i class="bi bi-exclamation-triangle me-1"></i> {{ error }}</div>
+{% endif %}
+{% if done %}
+<div class="alert alert-success"><i class="bi bi-check-circle me-1"></i> {{ done }}</div>
+{% endif %}
+
+<div class="card shadow-sm mb-4">
+    <div class="card-body">
+        <h2 class="h5 mb-3">
+            {% if saved and saved.enabled %}<span class="badge text-bg-success me-1">On</span>{% else %}<span class="badge text-bg-secondary me-1">Off</span>{% endif %}
+            For users of {{ server.name }}
+        </h2>
+        <dl class="row mb-0">
+            <dt class="col-sm-3">Account</dt>
+            <dd class="col-sm-9">
+                {% if account_name %}{{ account_name }} <span class="small text-muted font-monospace text-break">{{ saved.bind_dn }}</span>
+                {% elif account_gone %}<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>{{ saved.bind_dn }} is no longer in the domain. Choose another account below.</span>
+                {% else %}<span class="text-muted">Not chosen yet</span>{% endif %}
+            </dd>
+            <dt class="col-sm-3">Users in</dt>
+            <dd class="col-sm-9">
+                {% if saved and saved.ous | length > 0 %}
+                <ul class="list-unstyled mb-0">{% for ou in saved.ous %}<li class="font-monospace small text-break">{{ ou }}</li>{% endfor %}</ul>
+                {% else %}<span class="text-muted">No OU chosen yet</span>{% endif %}
+            </dd>
+            <dt class="col-sm-3">SSH keys</dt>
+            <dd class="col-sm-9">{% if saved and saved.ssh_keys %}Users may add and remove their own{% else %}Not in self-service{% endif %}</dd>
+            {% if saved %}
+            <dt class="col-sm-3">Last changed</dt>
+            <dd class="col-sm-9">{{ changed_at }} by {{ saved.changed_by }}</dd>
+            {% endif %}
+        </dl>
+        {% if not ldaps %}
+        <div class="alert alert-warning mt-3 mb-0"><i class="bi bi-shield-exclamation me-1"></i>
+            This server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://. Change it with the Edit button on this server's card on the <a href="/">Servers</a> page.</div>
+        {% endif %}
+        {% if missing and missing | length > 0 %}
+        <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mt-3 mb-0">
+            <div class="flex-grow-1"><i class="bi bi-person-lock me-1"></i>
+                {{ account_name }} cannot yet change {% if saved.ssh_keys %}phone, mobile, office and SSH keys{% else %}phone, mobile and office{% endif %} for the users in:
+                <ul class="mb-0 small">{% for ou in missing %}<li class="font-monospace text-break">{{ ou }}</li>{% endfor %}</ul>
+                <span class="small">This gives it only those, on users in those OUs. The <a href="/servers/{{ server.id }}/delegation">Delegation</a> page shows it afterwards.</span>
+            </div>
+            <form method="post" action="/servers/{{ server.id }}/self-service/grant">
+                <button type="submit" class="btn btn-warning" data-needs="admin"><i class="bi bi-person-check me-1"></i> Give it these rights</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<form method="post" action="/servers/{{ server.id }}/self-service/save" class="card shadow-sm mb-4" autocomplete="off">
+    <div class="card-body">
+        <h2 class="h5 mb-3">Settings</h2>
+
+        <div class="mb-3">
+            <label for="ssAccount" class="form-label fw-medium">Account</label>
+            <input type="text" class="form-control mw-28r" id="ssAccount" name="account" value="{{ form.account }}"
+                   placeholder="{% if account_name %}{{ account_name }}{% else %}easydc-selfservice{% endif %}" aria-describedby="ssAccountHelp">
+            <div id="ssAccountHelp" class="form-text">A user account only for self-service, by its name or DN. Not EasyDC's own bind account, and not an admin.
+                {% if account_name %}Leave it empty to keep {{ account_name }}.{% endif %}</div>
+        </div>
+        <div class="mb-3">
+            <label for="ssPassword" class="form-label fw-medium">Its password</label>
+            <input type="password" class="form-control mw-28r" id="ssPassword" name="password" autocomplete="new-password" aria-describedby="ssPasswordHelp">
+            <div id="ssPasswordHelp" class="form-text">{% if saved %}Leave it empty to keep the saved one. {% endif %}EasyDC signs in with it once to make sure it is right.</div>
+        </div>
+
+        <fieldset class="mb-3">
+            <legend class="form-label fw-medium fs-6">Users in these OUs, and the OUs inside them, may use it</legend>
+            {% if ous and ous | length > 0 %}
+            <div class="border rounded p-2 ss-ou-list">
+                {% for ou in ous %}
+                <div class="form-check ou-depth-{% if ou.depth > 6 %}6{% else %}{{ ou.depth }}{% endif %}">
+                    <input class="form-check-input" type="checkbox" name="ou" value="{{ ou.dn }}" id="ssOu{{ loop.index }}"{% if ou.dn in form.ous %} checked{% endif %}>
+                    <label class="form-check-label" for="ssOu{{ loop.index }}">{{ ou.name }}</label>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="form-text">Users in the built-in Users container cannot be chosen: it holds the domain's own accounts. Accounts that only an EasyDC admin may change are always refused, wherever they are.</div>
+            {% else %}
+            <p class="text-muted mb-0">There are no OUs yet. Create one on the <a href="/servers/{{ server.id }}/ous">OUs</a> page and move the users there first.</p>
+            {% endif %}
+        </fieldset>
+
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" name="ssh_keys" value="1" id="ssKeys"{% if form.ssh_keys %} checked{% endif %}{% if not keys_ready %} disabled{% endif %} aria-describedby="ssKeysHelp">
+            <label class="form-check-label" for="ssKeys">Users may add and remove their own SSH keys</label>
+        </div>
+        <div id="ssKeysHelp" class="form-text mb-3 ms-4">{% if keys_ready %}Adding a key asks for the password again. A key keeps working after a password change, so whoever adds one can sign in to Linux servers until it is removed.{% else %}The domain's schema has no SSH key attribute yet: add it from a user's SSH keys tab first.{% endif %}</div>
+
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" name="enabled" value="1" id="ssOn"{% if form.enabled %} checked{% endif %}>
+            <label class="form-check-label fw-medium" for="ssOn">Turn self-service on for this domain</label>
+        </div>
+
+        <button type="submit" class="btn btn-primary" data-needs="admin"><i class="bi bi-check-lg me-1"></i> Save</button>
+    </div>
+</form>
+{% endblock %}

@@ -118,7 +118,7 @@
                     <div class="form-text">A security group. Give rights to a group, not a person, so they go when someone leaves it.</div>
                 </div>
                 <p class="form-label">Task</p>
-                {% for t in tasks %}
+                {% for t in tasks | filter(attribute="offered", value=true) %}
                 <div class="form-check mb-2">
                     <input class="form-check-input" type="radio" name="task" id="task_{{ t.key }}" value="{{ t.key }}" required{% if loop.first %} checked{% endif %}>
                     <label class="form-check-label" for="task_{{ t.key }}">{{ t.label }}

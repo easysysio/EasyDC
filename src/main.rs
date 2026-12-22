@@ -23,6 +23,7 @@ mod reports;
 mod origin;
 mod csv;
 mod sd;
+mod selfservice;
 mod sshkey;
 mod sites;
 mod spn;
@@ -259,6 +260,9 @@ async fn main() {
         .route("/servers/:id/sudo/reach", get(handlers::sudo::reach))
         .route("/servers/:id/spns/add", post(handlers::spns::add))
         .route("/servers/:id/spns/remove", post(handlers::spns::remove))
+        .route("/servers/:id/self-service", get(handlers::self_service::page))
+        .route("/servers/:id/self-service/save", post(handlers::self_service::save))
+        .route("/servers/:id/self-service/grant", post(handlers::self_service::grant))
         .route("/servers/:id/delegation", get(handlers::delegation::page))
         .route("/servers/:id/delegation/grant", post(handlers::delegation::grant))
         .route("/servers/:id/delegation/revoke", post(handlers::delegation::revoke))

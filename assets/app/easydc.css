@@ -200,6 +200,13 @@ nav[aria-label="breadcrumb"].mb-4 { margin-bottom: .75rem !important; }
 .mw-28r { max-width: 28rem; }
 .min-w-14r { min-width: 14rem; }
 .scroll-14r { max-height: 14rem; overflow-y: auto; }
+.ss-ou-list { max-height: 20rem; overflow-y: auto; }
+.ss-ou-list .ou-depth-1 { margin-left: 1.25rem; }
+.ss-ou-list .ou-depth-2 { margin-left: 2.5rem; }
+.ss-ou-list .ou-depth-3 { margin-left: 3.75rem; }
+.ss-ou-list .ou-depth-4 { margin-left: 5rem; }
+.ss-ou-list .ou-depth-5 { margin-left: 6.25rem; }
+.ss-ou-list .ou-depth-6 { margin-left: 7.5rem; }
 .text-xs { font-size: .8rem; }
 .btn-close-xs { font-size: .55rem; }
 .skip-link { z-index: 1100; }

@@ -1,0 +1,265 @@
+//! The Self-service page of a domain: whether its users may use the
+//! self-service site, with which limited account, and in which OUs. Only an
+//! admin may change it.
+
+use axum::{
+    extract::{Path, Query, State},
+    response::{Html, IntoResponse, Redirect, Response},
+    Form,
+};
+use serde::{Deserialize, Serialize};
+use tera::Context;
+
+use super::ldap_mgmt::get_server;
+use crate::{
+    auth::CurrentUser,
+    db,
+    fsmo::Partitions,
+    ldap,
+    models::Server,
+    selfservice::settings::{self, Choice, Settings},
+    AppState,
+};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Done {
+    done: String,
+}
+
+/// The form as it was sent, to show it again with what is wrong. Never the password.
+#[derive(Serialize, Default)]
+struct FormView {
+    enabled: bool,
+    account: String,
+    ous: Vec<String>,
+    ssh_keys: bool,
+}
+
+fn done_message(d: &Done) -> Option<&'static str> {
+    match d.done.as_str() {
+        "on" => Some("Saved. Self-service is on for this domain."),
+        "off" => Some("Saved. Self-service is off for this domain."),
+        "granted" => Some("The account was given its rights. You can turn self-service on now."),
+        _ => None,
+    }
+}
+
+pub async fn page(State(state): State<AppState>, Path(id): Path<i64>, Query(d): Query<Done>) -> Response {
+    match get_server(&state, id).await {
+        None => Redirect::to("/").into_response(),
+        Some(server) => render(&state, &server, None, done_message(&d).map(str::to_string), None).await,
+    }
+}
+
+async fn render(state: &AppState, server: &Server, form: Option<FormView>, done: Option<String>, flash_error: Option<String>) -> Response {
+    let saved = settings::load(&state.db, server.id).await;
+    let mut ctx = Context::new();
+    ctx.insert("server", server);
+    ctx.insert("ldaps", &server.ldap_url.to_ascii_lowercase().starts_with("ldaps://"));
+    let loaded: Result<(), String> = async {
+        let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
+        ctx.insert("ous", &ldap::list_ous_tree(&mut conn, &base_dn).await?);
+        let schema = Partitions::read(&mut conn, &base_dn).await.schema;
+        ctx.insert("keys_ready", &crate::sshkey::ready(&mut conn, &schema).await.unwrap_or(false));
+        if let Some(s) = &saved {
+            match settings::find_account(&mut conn, &base_dn, &s.bind_dn).await? {
+                Some(account) => {
+                    ctx.insert("account_name", &account.name);
+                    if !s.ous.is_empty() {
+                        ctx.insert("missing", &settings::missing_rights(&mut conn, s, &account).await?);
+                    }
+                }
+                None => ctx.insert("account_gone", &true),
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let form = form.unwrap_or_else(|| match &saved {
+        Some(s) => FormView { enabled: s.enabled, account: String::new(), ous: s.ous.clone(), ssh_keys: s.ssh_keys },
+        None => FormView::default(),
+    });
+    ctx.insert("form", &form);
+    if let Some(s) = &saved {
+        ctx.insert("saved", s);
+        ctx.insert("changed_at", &crate::replication::utc(s.changed_at));
+    }
+    if let Some(done) = done {
+        ctx.insert("done", &done);
+    }
+    if let Some(e) = flash_error.or(loaded.err()) {
+        ctx.insert("error", &e);
+    }
+    Html(crate::access::render(&state.tera, "self_service.html", &ctx)).into_response()
+}
+
+/// The form's fields. The OUs are ticked boxes, one `ou` each.
+fn choice(fields: &[(String, String)]) -> Choice {
+    let one = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
+    Choice {
+        enabled: !one("enabled").is_empty(),
+        account: one("account"),
+        password: one("password"),
+        ous: fields.iter().filter(|(k, v)| k == "ou" && !v.trim().is_empty()).map(|(_, v)| v.clone()).collect(),
+        ssh_keys: !one("ssh_keys").is_empty(),
+    }
+}
+
+pub async fn save(
+    State(state): State<AppState>,
+    CurrentUser(actor): CurrentUser,
+    Path(id): Path<i64>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return Redirect::to("/").into_response();
+    };
+    let c = choice(&fields);
+    let saved = settings::load(&state.db, id).await;
+    // An empty account keeps the saved one.
+    let c = match (&saved, c.account.trim().is_empty()) {
+        (Some(s), true) => Choice { account: s.bind_dn.clone(), ..c },
+        _ => c,
+    };
+    let result: Result<settings::Checked, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        settings::check(&mut conn, &base_dn, &server, saved.as_ref(), &c).await
+    }
+    .await;
+    let result = match result {
+        Ok(checked) => {
+            let s = Settings { changed_by: actor.clone(), changed_at: db::unix_now(), ..checked.settings };
+            settings::save(&state.db, &s).await.map_err(|e| e.to_string()).map(|_| (s, checked.not_on))
+        }
+        Err(e) => Err(e),
+    };
+    let target = match &result {
+        Ok((s, _)) => format!("{} for {} OU(s){}", s.bind_dn, s.ous.len(), if s.enabled { ", on" } else { ", off" }),
+        Err(_) => c.account.trim().to_string(),
+    };
+    db::log_action(&state.db, &actor, "selfservice.settings", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
+    match result {
+        Ok((s, None)) => Redirect::to(&format!("/servers/{id}/self-service?done={}", if s.enabled { "on" } else { "off" })).into_response(),
+        Ok((_, Some(why))) => render(&state, &server, None, None, Some(format!("Saved, but self-service is still off: {why}"))).await,
+        Err(e) => {
+            let form = FormView { enabled: c.enabled, account: c.account.clone(), ous: c.ous.clone(), ssh_keys: c.ssh_keys };
+            render(&state, &server, Some(form), None, Some(e)).await
+        }
+    }
+}
+
+/// Give the saved account self-service's tasks on the saved OUs.
+pub async fn grant(State(state): State<AppState>, CurrentUser(actor): CurrentUser, Path(id): Path<i64>) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return Redirect::to("/").into_response();
+    };
+    let Some(s) = settings::load(&state.db, id).await else {
+        return Redirect::to(&format!("/servers/{id}/self-service")).into_response();
+    };
+    let result: Result<Vec<String>, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        let account = settings::find_account(&mut conn, &base_dn, &s.bind_dn)
+            .await?
+            .ok_or_else(|| format!("The account {} is no longer in the domain. Choose another and save.", s.bind_dn))?;
+        settings::grant(&mut conn, &base_dn, &s, &account).await
+    }
+    .await;
+    let target = match &result {
+        Ok(ous) => format!("{} on {}", s.bind_dn, ous.join("; ")),
+        Err(_) => s.bind_dn.clone(),
+    };
+    db::log_action(&state.db, &actor, "selfservice.grant", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
+    match result {
+        Ok(_) => Redirect::to(&format!("/servers/{id}/self-service?done=granted")).into_response(),
+        Err(e) => render(&state, &server, None, None, Some(e)).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tera() -> tera::Tera {
+        let mut t = tera::Tera::new("templates/**/*.html").expect("templates parse");
+        t.register_function("app_version", |_: &std::collections::HashMap<String, tera::Value>| {
+            Ok(tera::Value::String("test".to_string()))
+        });
+        t
+    }
+
+    fn server() -> Server {
+        Server {
+            id: 4,
+            name: "LAB".into(),
+            ldap_url: "ldaps://dc1.lab.test".into(),
+            bind_dn: "CN=Administrator".into(),
+            bind_password: "admin-secret".into(),
+            skip_tls: true,
+        }
+    }
+
+    fn ous() -> Vec<ldap::LdapOuNode> {
+        vec![
+            ldap::LdapOuNode { dn: "OU=Staff,DC=lab,DC=test".into(), name: "Staff".into(), description: String::new(), depth: 0 },
+            ldap::LdapOuNode { dn: "OU=Sales,OU=Staff,DC=lab,DC=test".into(), name: "Sales".into(), description: String::new(), depth: 1 },
+        ]
+    }
+
+    fn render(extra: impl FnOnce(&mut Context)) -> String {
+        let mut c = Context::new();
+        c.insert("server", &server());
+        c.insert("ldaps", &true);
+        c.insert("ous", &ous());
+        c.insert("keys_ready", &true);
+        c.insert("form", &FormView::default());
+        extra(&mut c);
+        tera().render("self_service.html", &c).unwrap()
+    }
+
+    #[test]
+    fn a_domain_without_settings_offers_the_form() {
+        let html = render(|_| {});
+        assert!(html.contains(r#"action="/servers/4/self-service/save""#));
+        assert!(html.contains(r#"value="OU=Sales,OU=Staff,DC=lab,DC=test""#));
+        assert!(html.contains(r#"data-needs="admin""#));
+        assert!(html.contains("Off"));
+        assert!(!html.contains("Give it these rights"));
+    }
+
+    #[test]
+    fn saved_settings_show_the_account_and_missing_rights_but_never_the_password() {
+        let saved = Settings {
+            server_id: 4,
+            enabled: false,
+            bind_dn: "CN=easydc-selfservice,CN=Users,DC=lab,DC=test".into(),
+            bind_password: "limited-secret".into(),
+            ous: vec!["OU=Sales,OU=Staff,DC=lab,DC=test".into()],
+            ..Default::default()
+        };
+        let html = render(|c| {
+            c.insert("form", &FormView { ous: saved.ous.clone(), ..Default::default() });
+            c.insert("saved", &saved);
+            c.insert("changed_at", "2026-12-22 10:00 UTC");
+            c.insert("account_name", "easydc-selfservice");
+            c.insert("missing", &saved.ous);
+        });
+        assert!(html.contains("easydc-selfservice"));
+        assert!(!html.contains("limited-secret"));
+        assert!(html.contains("Give it these rights"));
+        assert!(html.contains(r#"action="/servers/4/self-service/grant""#));
+        assert_eq!(html.matches(" checked").count(), 1, "the saved OU is ticked");
+    }
+
+    #[test]
+    fn the_ous_and_switches_are_read_from_the_form() {
+        let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let c = choice(&pairs(&[("account", "ss"), ("password", "pw"), ("ou", "OU=A,DC=x"), ("ou", "OU=B,DC=x"), ("ou", " "), ("enabled", "1")]));
+        assert_eq!(c.ous, ["OU=A,DC=x", "OU=B,DC=x"]);
+        assert!(c.enabled && !c.ssh_keys);
+        assert_eq!((c.account.as_str(), c.password.as_str()), ("ss", "pw"));
+        let need = |r| crate::access::need(&axum::http::Method::POST, r);
+        assert_eq!(need("/servers/:id/self-service/save"), crate::access::Need::Admin);
+        assert_eq!(need("/servers/:id/self-service/grant"), crate::access::Need::Admin);
+    }
+}

@@ -63,6 +63,11 @@ const LOCKOUT_TIME: Named = Named { guid: "28630ebf-41d5-11d1-a9c1-0000f80367c1"
 const MEMBER: Named = Named { guid: "bf9679c0-0de6-11d0-a285-00aa003049e2", name: "member" };
 const GP_LINK: Named = Named { guid: "f30e3bbe-9ff0-11d1-b603-0000f80367c1", name: "gPLink" };
 const GP_OPTIONS: Named = Named { guid: "f30e3bbf-9ff0-11d1-b603-0000f80367c1", name: "gPOptions" };
+const PHONE: Named = Named { guid: "bf967a49-0de6-11d0-a285-00aa003049e2", name: "telephoneNumber" };
+const MOBILE: Named = Named { guid: "f0f8ffa3-1191-11d0-a060-00aa006c33ed", name: "mobile" };
+const OFFICE: Named = Named { guid: "bf9679f7-0de6-11d0-a285-00aa003049e2", name: "physicalDeliveryOfficeName" };
+/// Not Microsoft's: the schemaIDGUID in EasyDC's own `sshkey-attribute.ldif`.
+const SSH_PUBLIC_KEY: Named = Named { guid: "67c03072-1721-4fcd-bf6a-42341060d6fa", name: "sshPublicKey" };
 /// The Reset Password extended right.
 const RESET_PASSWORD: Named = Named { guid: "00299570-246d-11d0-a768-00aa006e0529", name: "User-Force-Change-Password" };
 
@@ -83,14 +88,19 @@ pub struct Task {
     pub key: &'static str,
     pub label: &'static str,
     pub does: &'static str,
+    /// Offered on the Delegation page. Self-service's tasks are given to its
+    /// own account on the Self-service page, though the Delegation page still
+    /// names them where they are set.
+    pub offered: bool,
     #[serde(skip)]
     grants: &'static [Grant],
 }
 
-pub const TASKS: [Task; 6] = [
+pub const TASKS: [Task; 8] = [
     Task {
         key: "users",
         label: "Create, delete and manage user accounts",
+        offered: true,
         does: "Create users here, delete them, and change anything about them, passwords included.",
         grants: &[
             grant(CREATE_CHILD | DELETE_CHILD, HERE_AND_BELOW, Some(USER), None),
@@ -100,6 +110,7 @@ pub const TASKS: [Task; 6] = [
     Task {
         key: "passwords",
         label: "Reset passwords and unlock accounts",
+        offered: true,
         does: "Reset users' passwords, make them change it at the next sign-in, and unlock them. For a help desk.",
         grants: &[
             grant(CONTROL_ACCESS, BELOW, Some(RESET_PASSWORD), Some(USER)),
@@ -110,6 +121,7 @@ pub const TASKS: [Task; 6] = [
     Task {
         key: "groups",
         label: "Create, delete and manage groups",
+        offered: true,
         does: "Create groups here, delete them, and change anything about them.",
         grants: &[
             grant(CREATE_CHILD | DELETE_CHILD, HERE_AND_BELOW, Some(GROUP), None),
@@ -119,12 +131,14 @@ pub const TASKS: [Task; 6] = [
     Task {
         key: "members",
         label: "Change group membership",
+        offered: true,
         does: "Add and remove members of the groups here.",
         grants: &[grant(READ_PROP | WRITE_PROP, BELOW, Some(MEMBER), Some(GROUP))],
     },
     Task {
         key: "computers",
         label: "Create, delete and manage computers",
+        offered: true,
         does: "Join computers to the domain into this OU, delete them, and change anything about them.",
         grants: &[
             grant(CREATE_CHILD | DELETE_CHILD, HERE_AND_BELOW, Some(COMPUTER), None),
@@ -134,13 +148,35 @@ pub const TASKS: [Task; 6] = [
     Task {
         key: "gplinks",
         label: "Link GPOs",
+        offered: true,
         does: "Link GPOs to this OU and the OUs in it, and change the order and enforcement of those links.",
         grants: &[
             grant(READ_PROP | WRITE_PROP, HERE_AND_BELOW, Some(GP_LINK), None),
             grant(READ_PROP | WRITE_PROP, HERE_AND_BELOW, Some(GP_OPTIONS), None),
         ],
     },
+    Task {
+        key: SELF_SERVICE_DETAILS,
+        label: "Self-service: phone, mobile and office",
+        offered: false,
+        does: "Change the phone, mobile and office of the users here, for people who change their own in self-service.",
+        grants: &[
+            grant(READ_PROP | WRITE_PROP, BELOW, Some(PHONE), Some(USER)),
+            grant(READ_PROP | WRITE_PROP, BELOW, Some(MOBILE), Some(USER)),
+            grant(READ_PROP | WRITE_PROP, BELOW, Some(OFFICE), Some(USER)),
+        ],
+    },
+    Task {
+        key: SELF_SERVICE_KEYS,
+        label: "Self-service: SSH keys",
+        offered: false,
+        does: "Add and remove the SSH keys of the users here, for people who change their own in self-service.",
+        grants: &[grant(READ_PROP | WRITE_PROP, BELOW, Some(SSH_PUBLIC_KEY), Some(USER))],
+    },
 ];
+
+pub const SELF_SERVICE_DETAILS: &str = "self_service_details";
+pub const SELF_SERVICE_KEYS: &str = "self_service_keys";
 
 fn task(key: &str) -> LdapResult<&'static Task> {
     TASKS.iter().find(|t| t.key == key).ok_or_else(|| "Choose a task to delegate.".to_string())
@@ -573,7 +609,34 @@ pub async fn grant_task(conn: &mut ldap3::Ldap, base_dn: &str, dn: &str, group: 
     if group_type & 0x8000_0000 == 0 {
         return Err(format!("{name} is a distribution group, which cannot be given rights. Use a security group."));
     }
+    if !t.offered {
+        return Err("Choose a task to delegate.".into());
+    }
+    grant_to(conn, base_dn, dn, &sid, &name, t).await
+}
 
+/// Give the account with `sid` (named `name`) the task on the OU `dn`. For
+/// self-service's own account, which is a user, not a group.
+pub async fn grant_task_to_account(
+    conn: &mut ldap3::Ldap,
+    base_dn: &str,
+    dn: &str,
+    sid: &[u8],
+    name: &str,
+    key: &str,
+) -> LdapResult<(String, &'static str)> {
+    grant_to(conn, base_dn, dn, sid, name, task(key)?).await
+}
+
+async fn grant_to(
+    conn: &mut ldap3::Ldap,
+    base_dn: &str,
+    dn: &str,
+    sid: &[u8],
+    name: &str,
+    t: &'static Task,
+) -> LdapResult<(String, &'static str)> {
+    let name = name.to_string();
     let p = Partitions::read(conn, base_dn).await;
     let wanted: HashSet<[u8; 16]> = t.named().map(|n| guid_bytes(n.guid)).collect();
     let names = names(conn, &p, &wanted).await;
@@ -585,12 +648,21 @@ pub async fn grant_task(conn: &mut ldap3::Ldap, base_dn: &str, dn: &str, group: 
     }
 
     let (ou, mut d) = read_ou(conn, dn).await?;
-    let added = t.entries(&sid).iter().filter(|e| d.add(e)).count();
+    let added = t.entries(sid).iter().filter(|e| d.add(e)).count();
     if added == 0 {
         return Err(format!("{name} can already do this in {ou}."));
     }
     write_ou(conn, dn, &d, &format!("{name} was not given \"{}\"", t.label)).await?;
     Ok((name, t.label))
+}
+
+/// Whether any of these SIDs (an account and its groups) has the task on the
+/// OU `dn`, set there or inherited from above.
+pub async fn has_task(conn: &mut ldap3::Ldap, dn: &str, sids: &[Vec<u8>], key: &str) -> LdapResult<bool> {
+    let t = task(key)?;
+    let (_, d) = read_ou(conn, dn).await?;
+    let entries = d.entries();
+    Ok(sids.iter().any(|sid| t.entries(sid).iter().all(|w| entries.iter().any(|e| e.same_grant(w)))))
 }
 
 /// Take a task (or, for an empty key, the other rights) away from the

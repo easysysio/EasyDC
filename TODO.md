@@ -79,6 +79,16 @@ site with only Linux may not have.
   failed tries count towards the lockout on the other DC is not tested: Samba keeps no count
   when there is no lockout limit.
 
+### Decided (2026-12-22)
+
+- **One program.** Self-service is a second listener in EasyDC, not a separate program. Its
+  code stays in its own module, with its own state, sessions and cookie, so it could be split
+  out later.
+- **The hour the old password still works.** For 60 minutes after a password's last change
+  (`pwdLastSet`), no SSH key can be added, except in the session that made the change, since
+  it typed the new password. Phone, mobile and office can still be changed. The page says
+  when keys can be added again.
+
 ### The site
 
 - **Its own port, 4000**, serving only self-service pages, so a firewall can let users reach it
