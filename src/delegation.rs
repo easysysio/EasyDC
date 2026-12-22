@@ -56,6 +56,8 @@ struct Named {
 }
 
 const USER: Named = Named { guid: "bf967aba-0de6-11d0-a285-00aa003049e2", name: "user" };
+/// A password policy for groups and users (PSO).
+const PASSWORD_SETTINGS: Named = Named { guid: "3bcd9db8-f84b-451c-952f-6c52b81f9ec6", name: "msDS-PasswordSettings" };
 const GROUP: Named = Named { guid: "bf967a9c-0de6-11d0-a285-00aa003049e2", name: "group" };
 const COMPUTER: Named = Named { guid: "bf967a86-0de6-11d0-a285-00aa003049e2", name: "computer" };
 const PWD_LAST_SET: Named = Named { guid: "bf967a0a-0de6-11d0-a285-00aa003049e2", name: "pwdLastSet" };
@@ -97,7 +99,7 @@ pub struct Task {
     grants: &'static [Grant],
 }
 
-pub const TASKS: [Task; 8] = [
+pub const TASKS: [Task; 9] = [
     Task {
         key: "users",
         label: "Create, delete and manage user accounts",
@@ -180,10 +182,21 @@ pub const TASKS: [Task; 8] = [
             grant(READ_PROP | WRITE_PROP, BELOW, Some(OBJECT_CLASS), Some(USER)),
         ],
     },
+    Task {
+        key: SELF_SERVICE_POLICIES,
+        label: "Self-service: read password policies",
+        offered: false,
+        does: "Read the password policies for groups and users, so that self-service knows each user's rules and lockout limit.",
+        // Only admins may read a PSO's settings unless given this: without it,
+        // self-service would not know a lockout limit set for a group.
+        grants: &[grant(READ_PROP, BELOW, None, Some(PASSWORD_SETTINGS))],
+    },
 ];
 
 pub const SELF_SERVICE_DETAILS: &str = "self_service_details";
 pub const SELF_SERVICE_KEYS: &str = "self_service_keys";
+/// Granted on the Password Settings Container, not on an OU.
+pub const SELF_SERVICE_POLICIES: &str = "self_service_policies";
 
 fn task(key: &str) -> LdapResult<&'static Task> {
     TASKS.iter().find(|t| t.key == key).ok_or_else(|| "Choose a task to delegate.".to_string())
@@ -383,12 +396,23 @@ pub(crate) async fn trustees(conn: &mut ldap3::Ldap, base_dn: &str, sids: &HashS
     out
 }
 
+/// What the Delegation page works on.
+const OUS: &str = "(objectClass=organizationalUnit)";
+/// What self-service's rights are given on: OUs, and the Password Settings
+/// Container for reading the password policies.
+const SELF_SERVICE_PLACES: &str = "(|(objectClass=organizationalUnit)(objectClass=msDS-PasswordSettingsContainer))";
+
 /// The OU's name and access list.
 async fn read_ou(conn: &mut ldap3::Ldap, dn: &str) -> LdapResult<(String, Descriptor)> {
+    read_acl(conn, dn, OUS).await
+}
+
+/// The name and access list of an object `filter` matches.
+async fn read_acl(conn: &mut ldap3::Ldap, dn: &str, filter: &str) -> LdapResult<(String, Descriptor)> {
     let (entries, _) = conn
         .with_controls(ldap::sd_flags_dacl())
         .with_timeout(OP_TIMEOUT)
-        .search(dn, Scope::Base, "(objectClass=organizationalUnit)", vec!["ou", "nTSecurityDescriptor"])
+        .search(dn, Scope::Base, filter, vec!["ou", "cn", "nTSecurityDescriptor"])
         .await
         .map_err(ldap::ldap_err)?
         .success()
@@ -397,7 +421,8 @@ async fn read_ou(conn: &mut ldap3::Ldap, dn: &str) -> LdapResult<(String, Descri
     let raw = bytes_of(&e, "nTSecurityDescriptor")
         .ok_or("The DC did not give the OU's access list; the account EasyDC signs in with may not be allowed to read it.")?;
     let d = Descriptor::parse(&raw).map_err(|why| format!("Could not read the access list of {dn}: {why}"))?;
-    Ok((attr_ci(&e, "ou"), d))
+    let name = attr_ci(&e, "ou");
+    Ok((if name.is_empty() { attr_ci(&e, "cn") } else { name }, d))
 }
 
 async fn write_ou(conn: &mut ldap3::Ldap, dn: &str, d: &Descriptor, what: &str) -> LdapResult<()> {
@@ -619,7 +644,7 @@ pub async fn grant_task(conn: &mut ldap3::Ldap, base_dn: &str, dn: &str, group: 
     if !t.offered {
         return Err("Choose a task to delegate.".into());
     }
-    grant_to(conn, base_dn, dn, &sid, &name, t).await
+    grant_to(conn, base_dn, dn, &sid, &name, t, OUS).await
 }
 
 /// Give the account with `sid` (named `name`) the task on the OU `dn`. For
@@ -632,7 +657,7 @@ pub async fn grant_task_to_account(
     name: &str,
     key: &str,
 ) -> LdapResult<(String, &'static str)> {
-    grant_to(conn, base_dn, dn, sid, name, task(key)?).await
+    grant_to(conn, base_dn, dn, sid, name, task(key)?, SELF_SERVICE_PLACES).await
 }
 
 async fn grant_to(
@@ -642,6 +667,7 @@ async fn grant_to(
     sid: &[u8],
     name: &str,
     t: &'static Task,
+    places: &str,
 ) -> LdapResult<(String, &'static str)> {
     let name = name.to_string();
     let p = Partitions::read(conn, base_dn).await;
@@ -654,7 +680,7 @@ async fn grant_to(
         ));
     }
 
-    let (ou, mut d) = read_ou(conn, dn).await?;
+    let (ou, mut d) = read_acl(conn, dn, places).await?;
     let added = t.entries(sid).iter().filter(|e| d.add(e)).count();
     if added == 0 {
         return Err(format!("{name} can already do this in {ou}."));
@@ -667,7 +693,7 @@ async fn grant_to(
 /// OU `dn`, set there or inherited from above.
 pub async fn has_task(conn: &mut ldap3::Ldap, dn: &str, sids: &[Vec<u8>], key: &str) -> LdapResult<bool> {
     let t = task(key)?;
-    let (_, d) = read_ou(conn, dn).await?;
+    let (_, d) = read_acl(conn, dn, SELF_SERVICE_PLACES).await?;
     let entries = d.entries();
     Ok(sids.iter().any(|sid| t.entries(sid).iter().all(|w| entries.iter().any(|e| e.same_grant(w)))))
 }

@@ -54,12 +54,17 @@
         <div class="alert alert-warning mt-3 mb-0"><i class="bi bi-shield-exclamation me-1"></i>
             This server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://. Change it with the Edit button on this server's card on the <a href="/">Servers</a> page.</div>
         {% endif %}
-        {% if missing and missing | length > 0 %}
+        {% if missing_any %}
         <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mt-3 mb-0">
             <div class="flex-grow-1"><i class="bi bi-person-lock me-1"></i>
+                {% if missing.ous | length > 0 %}
                 {{ account_name }} cannot yet change {% if saved.ssh_keys %}phone, mobile, office and SSH keys{% else %}phone, mobile and office{% endif %} for the users in:
-                <ul class="mb-0 small">{% for ou in missing %}<li class="font-monospace text-break">{{ ou }}</li>{% endfor %}</ul>
-                <span class="small">This gives it only those, on users in those OUs{% if saved.ssh_keys %}, and the right to add the class that holds SSH keys to a user who has none yet{% endif %}. The <a href="/servers/{{ server.id }}/delegation">Delegation</a> page shows it afterwards.</span>
+                <ul class="mb-0 small">{% for ou in missing.ous %}<li class="font-monospace text-break">{{ ou }}</li>{% endfor %}</ul>
+                {% endif %}
+                {% if missing.policies %}
+                <div>{{ account_name }} cannot yet read the password policies for groups and users, so it would not know their lockout limits.</div>
+                {% endif %}
+                <span class="small">This gives it only those{% if missing.ous | length > 0 %}, on users in those OUs{% if saved.ssh_keys %}, and the right to add the class that holds SSH keys to a user who has none yet{% endif %}. The <a href="/servers/{{ server.id }}/delegation">Delegation</a> page shows it afterwards{% endif %}.</span>
             </div>
             <form method="post" action="/servers/{{ server.id }}/self-service/grant">
                 <button type="submit" class="btn btn-warning" data-needs="admin"><i class="bi bi-person-check me-1"></i> Give it these rights</button>

@@ -90,7 +90,9 @@ async fn render(
                 Some(account) => {
                     ctx.insert("account_name", &account.name);
                     if !s.ous.is_empty() {
-                        ctx.insert("missing", &settings::missing_rights(&mut conn, s, &account).await?);
+                        let missing = settings::missing_rights(&mut conn, &base_dn, s, &account).await?;
+                        ctx.insert("missing_any", &missing.any());
+                        ctx.insert("missing", &missing);
                     }
                 }
                 None => ctx.insert("account_gone", &true),
@@ -270,13 +272,24 @@ mod tests {
             c.insert("saved", &saved);
             c.insert("changed_at", "2026-12-22 10:00 UTC");
             c.insert("account_name", "easydc-selfservice");
-            c.insert("missing", &saved.ous);
+            c.insert("missing", &settings::Missing { ous: saved.ous.clone(), policies: true });
+            c.insert("missing_any", &true);
         });
         assert!(html.contains("easydc-selfservice"));
         assert!(!html.contains("limited-secret"));
         assert!(html.contains("Give it these rights"));
+        assert!(html.contains("OU=Sales,OU=Staff,DC=lab,DC=test") && html.contains("cannot yet read the password policies"));
         assert!(html.contains(r#"action="/servers/4/self-service/grant""#));
         assert_eq!(html.matches(" checked").count(), 1, "the saved OU is ticked");
+        let only_policies = render(|c| {
+            c.insert("form", &FormView::default());
+            c.insert("saved", &saved);
+            c.insert("changed_at", "2026-12-22 10:00 UTC");
+            c.insert("account_name", "easydc-selfservice");
+            c.insert("missing", &settings::Missing { ous: vec![], policies: true });
+            c.insert("missing_any", &true);
+        });
+        assert!(only_policies.contains("Give it these rights") && !only_policies.contains("for the users in"));
     }
 
     #[test]

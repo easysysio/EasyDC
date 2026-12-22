@@ -4809,7 +4809,7 @@ pub async fn set_password_policy(
 // When several apply to a user, the lowest precedence number wins; a policy
 // on the user directly beats one through a group.
 
-const PSO_CONTAINER: &str = "CN=Password Settings Container,CN=System";
+pub const PSO_CONTAINER: &str = "CN=Password Settings Container,CN=System";
 
 /// PSOs need domain functional level 2008 (3) or higher.
 pub const PSO_MIN_DOMAIN_LEVEL: i64 = 3;

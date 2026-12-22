@@ -291,14 +291,22 @@ pub async fn user_by_guid(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> 
 }
 
 /// The password policy that applies to the user: their PSO's, or the domain's.
+/// The password policy that applies to the user. A PSO whose settings cannot
+/// be read is an error, never the domain's policy instead: its lockout limit
+/// may be lower, and self-service would lock people out.
 pub async fn policy(conn: &mut ldap3::Ldap, base_dn: &str, user: &User) -> LdapResult<PasswordPolicy> {
-    if !user.pso.is_empty()
-        && let Some(pso) = ldap::read_pso(conn, &user.pso).await?
-    {
-        return Ok(pso.policy);
+    if user.pso.is_empty() {
+        return ldap::get_password_policy(conn, base_dn).await;
     }
-    ldap::get_password_policy(conn, base_dn).await
+    match ldap::read_pso(conn, &user.pso).await? {
+        // Every PSO has a precedence of 1 or more; none read means no right to read it.
+        Some(pso) if pso.precedence > 0 => Ok(pso.policy),
+        _ => Err(UNREADABLE_PSO.into()),
+    }
 }
+
+pub const UNREADABLE_PSO: &str = "Self-service cannot read the password policy for this account's group, so it does not know its lockout limit. \
+     An admin has to use \"Give it these rights\" on EasyDC's Self-service page.";
 
 pub fn lockout(p: &PasswordPolicy) -> super::guard::Lockout {
     super::guard::Lockout { threshold: p.lockout_threshold, window: p.observation_minutes * 60 }

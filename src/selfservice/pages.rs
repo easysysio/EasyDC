@@ -204,7 +204,16 @@ async fn may_try(f: &mut Found, addr: &str, now: i64) -> Result<(guard::Lockout,
         }
         Err(e) => return Err(Lookup::Unavailable(e)),
     }
-    let policy = directory::policy(&mut f.conn, &f.base_dn, &f.user).await.map_err(Lookup::Unavailable)?;
+    let policy = match directory::policy(&mut f.conn, &f.base_dn, &f.user).await {
+        Ok(p) => p,
+        // The password is not tried. Said like a refusal, and logged for the admin.
+        Err(e) if e == directory::UNREADABLE_PSO => {
+            tracing::warn!("self-service: {} ({}): {e}", f.user.name, f.user.pso);
+            guard::failed(&f.key, None, addr, now);
+            return Err(Lookup::Refused);
+        }
+        Err(e) => return Err(Lookup::Unavailable(e)),
+    };
     let rules = directory::lockout(&policy);
     // A locked account counts no more wrong passwords, and the right one says so.
     if !f.user.locked

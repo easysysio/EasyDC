@@ -36,12 +36,15 @@ gets the same answer as a wrong password.
 an `ldaps://` address in EasyDC.
 
 Then click **Save**. If the account cannot yet change the users' phone, mobile and office
-(and SSH keys, if you allow them), the page says so and offers **Give it these rights**,
-which grants only those, on user objects in the chosen OUs. The
-[Delegation](managing.md#delegation) page shows them afterwards as *Self-service: phone,
-mobile and office* and *Self-service: SSH keys*. Changing a password with the current one
-needs no right of its own. Then tick **Turn self-service on for this domain** and save
-again.
+(and SSH keys, if you allow them), or read the
+[password policies for groups and users](managing.md#policies-for-groups-and-users), the
+page says so and offers **Give it these rights**, which grants only those: the first on
+user objects in the chosen OUs, the second on the *Password Settings Container*, where only
+admins may read a policy's settings otherwise. Without it, self-service would not know a
+lockout limit set for a group. The [Delegation](managing.md#delegation) page shows the
+rights on the OUs afterwards as *Self-service: phone, mobile and office* and
+*Self-service: SSH keys*. Changing a password with the current one needs no right of its
+own. Then tick **Turn self-service on for this domain** and save again.
 
 The page shows the address to give people, such as `https://easydc.example.com:4000/`.
 
@@ -94,7 +97,8 @@ changed elsewhere, or when the account is disabled or moved out of the chosen OU
 
 **No lockouts.** Before it tries a password, self-service reads the account's count of
 wrong passwords on the DC, and stops one short of the lockout limit in the policy that
-applies to that user, so guessing through self-service never locks anyone out. It keeps
+applies to that user, so guessing through self-service never locks anyone out. If that
+policy cannot be read, it does not try the password at all, and EasyDC's log says why. It keeps
 its own count too, per account and per address, and on a domain without a lockout limit it
 pauses an account after 5 wrong passwords in 15 minutes. Whoever is paused is told how long
 to wait.
@@ -118,4 +122,5 @@ Passwords and keys are never written down. So are the admin's changes to the set
 
 Untick **Turn self-service on for this domain** and save. Everyone signed in to it for that
 domain is signed out at once. The rights given to its account stay until you remove them on
-the [Delegation](managing.md#delegation) page.
+the [Delegation](managing.md#delegation) page; the right to read the password policies is
+on the *Password Settings Container*, under *System*.

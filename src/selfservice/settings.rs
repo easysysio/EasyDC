@@ -10,7 +10,7 @@ use ldap3::{Scope, SearchEntry};
 use serde::Serialize;
 use sqlx::{Row, SqlitePool};
 
-use crate::delegation::{self, SELF_SERVICE_DETAILS, SELF_SERVICE_KEYS};
+use crate::delegation::{self, SELF_SERVICE_DETAILS, SELF_SERVICE_KEYS, SELF_SERVICE_POLICIES};
 use crate::fsmo::Partitions;
 use crate::ldap::{self, ldap_escape, LdapResult, Powerful, OP_TIMEOUT};
 use crate::models::Server;
@@ -242,12 +242,12 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
     })?;
     let _ = as_account.unbind().await;
 
-    let not_on = if c.enabled { not_ready(conn, server, &settings, &account).await? } else { None };
+    let not_on = if c.enabled { not_ready(conn, base_dn, server, &settings, &account).await? } else { None };
     Ok(Checked { settings: Settings { enabled: c.enabled && not_on.is_none(), ..settings }, not_on })
 }
 
 /// Why self-service cannot be turned on with these settings, if anything.
-async fn not_ready(conn: &mut ldap3::Ldap, server: &Server, s: &Settings, account: &Account) -> LdapResult<Option<String>> {
+async fn not_ready(conn: &mut ldap3::Ldap, base_dn: &str, server: &Server, s: &Settings, account: &Account) -> LdapResult<Option<String>> {
     if !server.ldap_url.to_ascii_lowercase().starts_with("ldaps://") {
         return Ok(Some(
             "The server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://: \
@@ -258,26 +258,53 @@ async fn not_ready(conn: &mut ldap3::Ldap, server: &Server, s: &Settings, accoun
     if s.ous.is_empty() {
         return Ok(Some("Choose at least one OU whose users may use self-service.".into()));
     }
-    let missing = missing_rights(conn, s, account).await?;
-    if !missing.is_empty() {
+    let missing = missing_rights(conn, base_dn, s, account).await?;
+    if !missing.ous.is_empty() {
         return Ok(Some(format!(
             "{} cannot yet change {} for the users in {}. Use \"Give it these rights\" below, then turn it on.",
             account.name,
             missing_what(s),
-            missing.join(", ")
+            missing.ous.join(", ")
+        )));
+    }
+    if missing.policies {
+        return Ok(Some(format!(
+            "{} cannot yet read the password policies for groups and users, so it would not know their lockout limits. \
+             Use \"Give it these rights\" below, then turn it on.",
+            account.name
         )));
     }
     Ok(None)
+}
+
+/// What the account still needs.
+#[derive(Debug, Default, Serialize)]
+pub struct Missing {
+    /// The chosen OUs where it cannot yet change the details (and keys).
+    pub ous: Vec<String>,
+    /// Whether it cannot yet read the password policies for groups and users.
+    pub policies: bool,
+}
+
+impl Missing {
+    pub fn any(&self) -> bool {
+        !self.ous.is_empty() || self.policies
+    }
+}
+
+fn pso_container(base_dn: &str) -> String {
+    format!("{},{base_dn}", ldap::PSO_CONTAINER)
 }
 
 fn missing_what(s: &Settings) -> &'static str {
     if s.ssh_keys { "phone, mobile, office and SSH keys" } else { "phone, mobile and office" }
 }
 
-/// The chosen OUs where the account, or a group it is in, has not been given
-/// self-service's tasks.
-pub async fn missing_rights(conn: &mut ldap3::Ldap, s: &Settings, account: &Account) -> LdapResult<Vec<String>> {
+/// Where the account, or a group it is in, has not been given self-service's
+/// tasks.
+pub async fn missing_rights(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings, account: &Account) -> LdapResult<Missing> {
     let sids = token(conn, account).await;
+    let policies = !delegation::has_task(conn, &pso_container(base_dn), &sids, SELF_SERVICE_POLICIES).await?;
     let mut missing = Vec::new();
     for ou in &s.ous {
         let mut has = delegation::has_task(conn, ou, &sids, SELF_SERVICE_DETAILS).await?;
@@ -288,14 +315,19 @@ pub async fn missing_rights(conn: &mut ldap3::Ldap, s: &Settings, account: &Acco
             missing.push(ou.clone());
         }
     }
-    Ok(missing)
+    Ok(Missing { ous: missing, policies })
 }
 
-/// Give the account self-service's tasks on each OU it lacks them on.
-/// Returns the OUs changed.
+/// Give the account self-service's tasks on each OU it lacks them on, and
+/// the right to read the password policies. Returns the places changed.
 pub async fn grant(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings, account: &Account) -> LdapResult<Vec<String>> {
     let sids = token(conn, account).await;
     let mut changed = Vec::new();
+    let container = pso_container(base_dn);
+    if !delegation::has_task(conn, &container, &sids, SELF_SERVICE_POLICIES).await? {
+        delegation::grant_task_to_account(conn, base_dn, &container, &account.sid, &account.name, SELF_SERVICE_POLICIES).await?;
+        changed.push(container);
+    }
     for ou in &s.ous {
         let mut keys: Vec<&str> = vec![SELF_SERVICE_DETAILS];
         if s.ssh_keys {
