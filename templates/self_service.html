@@ -25,6 +25,12 @@
             For users of {{ server.name }}
         </h2>
         <dl class="row mb-0">
+            <dt class="col-sm-3">Address</dt>
+            <dd class="col-sm-9">
+                {% if site %}<span class="font-monospace">{{ site }}</span>
+                <div class="small text-muted">Give your users this address{% if not saved or not saved.enabled %} once it is on{% endif %}. Behind a reverse proxy it is the proxy's address instead.</div>
+                {% else %}<span class="text-warning"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Self-service is not listening on any port: EASYDC_SELF_SERVICE_PORT is off, or its port was taken when EasyDC started. EasyDC's log says which.</span>{% endif %}
+            </dd>
             <dt class="col-sm-3">Account</dt>
             <dd class="col-sm-9">
                 {% if account_name %}{{ account_name }} <span class="small text-muted font-monospace text-break">{{ saved.bind_dn }}</span>

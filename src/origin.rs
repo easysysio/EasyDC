@@ -28,8 +28,8 @@ use crate::{auth, db, AppState};
 const OTHER_SITE: &str = "EasyDC refused this change, because it was sent by another site. Nothing was changed. \
     To make the change, open EasyDC and do it there.";
 
-/// Whether this request may go ahead, or why not.
-fn check(method: &Method, headers: &HeaderMap) -> Result<(), String> {
+/// Whether this request may go ahead, or why not. Self-service's site uses it too.
+pub(crate) fn check(method: &Method, headers: &HeaderMap) -> Result<(), String> {
     // These change nothing: every change in EasyDC is a POST.
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return Ok(());

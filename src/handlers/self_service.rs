@@ -4,6 +4,7 @@
 
 use axum::{
     extract::{Path, Query, State},
+    http::{header, HeaderMap},
     response::{Html, IntoResponse, Redirect, Response},
     Form,
 };
@@ -45,17 +46,39 @@ fn done_message(d: &Done) -> Option<&'static str> {
     }
 }
 
-pub async fn page(State(state): State<AppState>, Path(id): Path<i64>, Query(d): Query<Done>) -> Response {
+pub async fn page(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Query(d): Query<Done>) -> Response {
     match get_server(&state, id).await {
         None => Redirect::to("/").into_response(),
-        Some(server) => render(&state, &server, None, done_message(&d).map(str::to_string), None).await,
+        Some(server) => render(&state, &headers, &server, None, done_message(&d).map(str::to_string), None).await,
     }
 }
 
-async fn render(state: &AppState, server: &Server, form: Option<FormView>, done: Option<String>, flash_error: Option<String>) -> Response {
+/// Where people open self-service, from the address EasyDC was reached at.
+fn site(headers: &HeaderMap) -> Option<String> {
+    let port = crate::selfservice::listening()?;
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)))
+        .unwrap_or("this-server");
+    Some(crate::selfservice::site_address(host, port))
+}
+
+async fn render(
+    state: &AppState,
+    headers: &HeaderMap,
+    server: &Server,
+    form: Option<FormView>,
+    done: Option<String>,
+    flash_error: Option<String>,
+) -> Response {
     let saved = settings::load(&state.db, server.id).await;
     let mut ctx = Context::new();
     ctx.insert("server", server);
+    ctx.insert("site", &site(headers));
     ctx.insert("ldaps", &server.ldap_url.to_ascii_lowercase().starts_with("ldaps://"));
     let loaded: Result<(), String> = async {
         let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
@@ -108,6 +131,7 @@ fn choice(fields: &[(String, String)]) -> Choice {
 
 pub async fn save(
     State(state): State<AppState>,
+    headers: HeaderMap,
     CurrentUser(actor): CurrentUser,
     Path(id): Path<i64>,
     Form(fields): Form<Vec<(String, String)>>,
@@ -130,7 +154,11 @@ pub async fn save(
     let result = match result {
         Ok(checked) => {
             let s = Settings { changed_by: actor.clone(), changed_at: db::unix_now(), ..checked.settings };
-            settings::save(&state.db, &s).await.map_err(|e| e.to_string()).map(|_| (s, checked.not_on))
+            let saved = settings::save(&state.db, &s).await.map_err(|e| e.to_string());
+            if saved.is_ok() && !s.enabled {
+                crate::selfservice::session::end_all(&state.db, id).await;
+            }
+            saved.map(|_| (s, checked.not_on))
         }
         Err(e) => Err(e),
     };
@@ -141,16 +169,16 @@ pub async fn save(
     db::log_action(&state.db, &actor, "selfservice.settings", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
     match result {
         Ok((s, None)) => Redirect::to(&format!("/servers/{id}/self-service?done={}", if s.enabled { "on" } else { "off" })).into_response(),
-        Ok((_, Some(why))) => render(&state, &server, None, None, Some(format!("Saved, but self-service is still off: {why}"))).await,
+        Ok((_, Some(why))) => render(&state, &headers, &server, None, None, Some(format!("Saved, but self-service is still off: {why}"))).await,
         Err(e) => {
             let form = FormView { enabled: c.enabled, account: c.account.clone(), ous: c.ous.clone(), ssh_keys: c.ssh_keys };
-            render(&state, &server, Some(form), None, Some(e)).await
+            render(&state, &headers, &server, Some(form), None, Some(e)).await
         }
     }
 }
 
 /// Give the saved account self-service's tasks on the saved OUs.
-pub async fn grant(State(state): State<AppState>, CurrentUser(actor): CurrentUser, Path(id): Path<i64>) -> Response {
+pub async fn grant(State(state): State<AppState>, headers: HeaderMap, CurrentUser(actor): CurrentUser, Path(id): Path<i64>) -> Response {
     let Some(server) = get_server(&state, id).await else {
         return Redirect::to("/").into_response();
     };
@@ -172,7 +200,7 @@ pub async fn grant(State(state): State<AppState>, CurrentUser(actor): CurrentUse
     db::log_action(&state.db, &actor, "selfservice.grant", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
     match result {
         Ok(_) => Redirect::to(&format!("/servers/{id}/self-service?done=granted")).into_response(),
-        Err(e) => render(&state, &server, None, None, Some(e)).await,
+        Err(e) => render(&state, &headers, &server, None, None, Some(e)).await,
     }
 }
 

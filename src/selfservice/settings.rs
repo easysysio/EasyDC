@@ -37,7 +37,6 @@ impl Settings {
     }
 
     /// Whether `dn` is in one of the chosen OUs, at any depth.
-    #[allow(dead_code)] // The site uses it: the next step.
     pub fn covers(&self, dn: &str) -> bool {
         let dn = dn.to_ascii_lowercase();
         self.ous.iter().any(|ou| dn.ends_with(&format!(",{}", ou.to_ascii_lowercase())))

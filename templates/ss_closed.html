@@ -1,0 +1,20 @@
+{% extends "ss_base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-7 col-lg-5">
+        <div class="text-center mb-4">
+            <i class="bi bi-person-circle fs-1 text-primary" aria-hidden="true"></i>
+            <h1 class="h3 fw-bold mt-2">Self-service</h1>
+        </div>
+        <div class="card shadow-sm">
+            <div class="card-body p-4">
+                {% if error %}
+                <div class="alert alert-danger mb-0"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i> {{ error }}</div>
+                {% else %}
+                <p class="mb-0">Self-service is not turned on here. To change your password, use a computer in the domain, or ask the help desk.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

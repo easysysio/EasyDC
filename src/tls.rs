@@ -15,7 +15,7 @@
 
 use std::{
     convert::Infallible,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, RwLock},
     time::Duration,
@@ -382,8 +382,8 @@ pub async fn renew_generated(pool: SqlitePool, live: Arc<Live>) {
 /// Accepts connections until the listener fails for good.
 pub async fn serve(listener: TcpListener, app: Router, live: Arc<Live>) {
     loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
             Err(e) => {
                 // Usually out of file descriptors: wait instead of spinning.
                 tracing::warn!("accept failed: {e}");
@@ -392,11 +392,11 @@ pub async fn serve(listener: TcpListener, app: Router, live: Arc<Live>) {
             }
         };
         let (app, live) = (app.clone(), live.clone());
-        tokio::spawn(async move { connection(stream, app, live).await });
+        tokio::spawn(async move { connection(stream, peer, app, live).await });
     }
 }
 
-async fn connection(stream: TcpStream, app: Router, live: Arc<Live>) {
+async fn connection(stream: TcpStream, peer: SocketAddr, app: Router, live: Arc<Live>) {
     let _ = stream.set_nodelay(true);
     let mut first = [0u8; 1];
     let peeked = tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await;
@@ -404,7 +404,7 @@ async fn connection(stream: TcpStream, app: Router, live: Arc<Live>) {
         return;
     }
     if first[0] != FIRST_BYTE_OF_TLS {
-        return http(stream, app, false).await;
+        return http(stream, peer, app, false).await;
     }
     let acceptor = live.acceptor();
     let Ok(ssl) = Ssl::new(acceptor.context()) else { return };
@@ -413,10 +413,10 @@ async fn connection(stream: TcpStream, app: Router, live: Arc<Live>) {
     if !matches!(tokio::time::timeout(HANDSHAKE_TIMEOUT, Pin::new(&mut tls).accept()).await, Ok(Ok(()))) {
         return;
     }
-    http(tls, app, true).await;
+    http(tls, peer, app, true).await;
 }
 
-async fn http<S>(io: S, app: Router, over_tls: bool)
+async fn http<S>(io: S, peer: SocketAddr, app: Router, over_tls: bool)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -424,6 +424,8 @@ where
         let mut app = app.clone();
         async move {
             let mut request = request.map(Body::new);
+            // As axum's own server gives it, for self-service's limit on wrong passwords from one address.
+            request.extensions_mut().insert(axum::extract::ConnectInfo(peer));
             if over_tls {
                 // Overwrites whatever the client sent: this is what makes the
                 // session cookie Secure.

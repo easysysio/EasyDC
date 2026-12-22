@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+<head>
+    <script>
+    (function () {
+        let theme = null;
+        try { theme = localStorage.getItem('easydc.theme'); } catch (e) { /* storage blocked */ }
+        if (theme !== 'light' && theme !== 'dark') theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.bsTheme = theme;
+    })();
+    </script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>{% block title %}Self-service{% endblock %}</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%233b5bdb'/><circle cx='16' cy='12' r='5' fill='%23fff'/><path d='M7 26c1-5 5-7 9-7s8 2 9 7z' fill='%23fff'/></svg>">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-5.3.0/bootstrap.min.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons-1.11.0/bootstrap-icons.min.css">
+    <link rel="stylesheet" href="/static/app/easydc.css">
+</head>
+<body class="public-page">
+    <main class="container my-5">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

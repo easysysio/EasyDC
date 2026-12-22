@@ -352,6 +352,7 @@ mod tests {
             "health_hidden(server_id,check_id,fingerprint,reason,hidden_by,hidden_at)",
             "permissions(username,area,level)",
             "self_service(server_id,enabled,bind_dn,bind_password,ous,ssh_keys,changed_by,changed_at)",
+            "self_service_sessions(token_hash,server_id,guid,username,pwd_last_set,changed_here,created_at,last_seen)",
             "server_dcs(server_id,host,own)",
             "servers(id,name,ldap_url,bind_dn,bind_password,skip_tls)",
             "sessions(id,token,created_at,username,last_seen)",

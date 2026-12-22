@@ -531,6 +531,7 @@ pub async fn delete_server(
         let _ = db::show_finding(&state.db, id, None).await;
         crate::failover::forget(&state.db, id).await;
         crate::selfservice::settings::forget(&state.db, id).await;
+        crate::selfservice::session::end_all(&state.db, id).await;
     }
 
     let result = res.map(|_| ()).map_err(|e| e.to_string());

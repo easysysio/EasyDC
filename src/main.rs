@@ -78,6 +78,14 @@ async fn main() {
         }
     };
 
+    let self_service_port = match selfservice::port(std::env::var("EASYDC_SELF_SERVICE_PORT").ok().as_deref(), port) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("EasyDC: {}\n\n{}", e, USAGE);
+            std::process::exit(2);
+        }
+    };
+
     let https = match tls::enabled(std::env::var("EASYDC_TLS").ok().as_deref()) {
         Ok(on) => on,
         Err(e) => {
@@ -327,6 +335,14 @@ async fn main() {
 
     tokio::spawn(audit::keep_rotating(state.db.clone()));
 
+    match self_service_port {
+        Some(p) => {
+            let site = selfservice::pages::router(selfservice::pages::SsState { db: state.db.clone(), tera: state.tera.clone() });
+            start_self_service(p, site, live.clone()).await;
+        }
+        None => selfservice::set_listening(None),
+    }
+
     if let Some(live) = live {
         let info = live.info();
         println!("EasyDC running on https://{addr} (plain HTTP is redirected)");
@@ -339,6 +355,37 @@ async fn main() {
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("EasyDC stopped: {}", e);
         std::process::exit(1);
+    }
+}
+
+/// Self-service's own port. EasyDC goes on without it if the port is taken:
+/// its own pages matter more.
+async fn start_self_service(port: u16, site: Router, live: Option<Arc<tls::Live>>) {
+    let addr = format!("0.0.0.0:{port}");
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("EasyDC: self-service could not listen on port {port} ({e}). EasyDC goes on without it.");
+            eprintln!("Set EASYDC_SELF_SERVICE_PORT to another port, or to off.");
+            selfservice::set_listening(None);
+            return;
+        }
+    };
+    selfservice::set_listening(Some(port));
+    match live {
+        Some(live) => {
+            println!("Self-service on https://{addr}, for the domains it is turned on for");
+            tokio::spawn(tls::serve(listener, site, live));
+        }
+        None => {
+            println!("Self-service on http://{addr} (EASYDC_TLS=off: it needs a proxy that serves HTTPS)");
+            tokio::spawn(async move {
+                let service = site.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                if let Err(e) = axum::serve(listener, service).await {
+                    eprintln!("Self-service stopped: {e}");
+                }
+            });
+        }
     }
 }
 
@@ -386,6 +433,10 @@ Options:
 
 EasyDC serves HTTPS on its port and redirects plain HTTP to it. Set
 EASYDC_TLS=off to serve plain HTTP, behind a reverse proxy.
+
+Self-service, where domain users change their own password, has a port of
+its own: 4000, or $EASYDC_SELF_SERVICE_PORT (off for none). It is off for
+each domain until an admin turns it on.
 
 The SQLite database (easydc.db) is created in the working directory.";
 
@@ -499,7 +550,7 @@ fn parse_port<I: AsRef<str>>(args: &[I], env_port: Option<String>) -> Result<u16
     }
 }
 
-fn parse_port_value(value: &str, source: &str) -> Result<u16, String> {
+pub(crate) fn parse_port_value(value: &str, source: &str) -> Result<u16, String> {
     match value.parse::<u16>() {
         Ok(0) => Err(format!("{}: 0 is not a usable port", source)),
         Ok(p) => Ok(p),

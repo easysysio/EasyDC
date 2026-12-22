@@ -188,6 +188,7 @@ pub async fn init_tables(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .await?;
 
     crate::selfservice::settings::init(pool).await?;
+    crate::selfservice::session::init(pool).await?;
 
     Ok(())
 }

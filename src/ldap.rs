@@ -245,7 +245,7 @@ pub(crate) fn dc_failed(what: &str) -> impl FnOnce(ldap3::LdapError) -> String +
 }
 
 /// The DC's own words, without Samba's leading error number ("00002030: ").
-fn dc_text(text: &str) -> &str {
+pub(crate) fn dc_text(text: &str) -> &str {
     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     match text.split_once(": ") {
         Some((code, rest)) if code.len() == 8 && code.chars().all(|c| c.is_ascii_hexdigit()) => rest,
@@ -392,7 +392,7 @@ async fn connect_checked(
 }
 
 /// A connection to `url` with this server's TLS settings, before any sign-in.
-async fn connect_only(
+pub(crate) async fn connect_only(
     server: &Server,
     url: &str,
     timeout: Option<std::time::Duration>,
@@ -4944,6 +4944,17 @@ fn pso_from_entry(e: &SearchEntry) -> Pso {
 
 /// Every PSO, lowest precedence (the strongest) first, with the users and
 /// groups each applies to named.
+/// The PSO at `dn`, as any signed-in account may read it on Samba.
+pub async fn read_pso(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResult<Option<Pso>> {
+    let found = ldap
+        .with_timeout(OP_TIMEOUT)
+        .search(dn, Scope::Base, "(objectClass=msDS-PasswordSettings)", PSO_ATTRS.to_vec())
+        .await
+        .map_err(ldap_err)?;
+    let Ok((entries, _)) = found.success() else { return Ok(None) };
+    Ok(entries.into_iter().next().map(SearchEntry::construct).map(|e| pso_from_entry(&e)))
+}
+
 pub async fn list_psos(ldap: &mut ldap3::Ldap, base_dn: &str) -> LdapResult<Vec<Pso>> {
     let container = format!("{PSO_CONTAINER},{base_dn}");
     let (entries, _) = ldap
