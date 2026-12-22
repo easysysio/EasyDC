@@ -84,7 +84,10 @@ async fn render(
         let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
         ctx.insert("ous", &ldap::list_ous_tree(&mut conn, &base_dn).await?);
         let schema = Partitions::read(&mut conn, &base_dn).await.schema;
-        ctx.insert("keys_ready", &crate::sshkey::ready(&mut conn, &schema).await.unwrap_or(false));
+        let in_schema = crate::sshkey::ready(&mut conn, &schema).await.unwrap_or(false);
+        let foreign = in_schema && !crate::delegation::ssh_key_delegable(&mut conn, &base_dn).await;
+        ctx.insert("keys_ready", &(in_schema && !foreign));
+        ctx.insert("keys_foreign", &foreign);
         if let Some(s) = &saved {
             match settings::find_account(&mut conn, &base_dn, &s.bind_dn).await? {
                 Some(account) => {
@@ -109,6 +112,11 @@ async fn render(
     if let Some(s) = &saved {
         ctx.insert("saved", s);
         ctx.insert("changed_at", &crate::replication::utc(s.changed_at));
+        if s.enabled
+            && let Some(why) = s.not_serving(server)
+        {
+            ctx.insert("not_serving", why);
+        }
     }
     if let Some(done) = done {
         ctx.insert("done", &done);
@@ -148,12 +156,22 @@ pub async fn save(
         (Some(s), true) => Choice { account: s.bind_dn.clone(), ..c },
         _ => c,
     };
-    let result: Result<settings::Checked, String> = async {
+    let checked: Result<settings::Checked, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
         settings::check(&mut conn, &base_dn, &server, saved.as_ref(), &c).await
     }
     .await;
-    let result = match result {
+    let checked = match (checked, &saved) {
+        // Turning it off always works, even when the domain cannot be
+        // reached or the account is no longer safe: only the other changes
+        // wait for the checks.
+        (Err(e), Some(s)) if !c.enabled && s.enabled => Ok(settings::Checked {
+            settings: Settings { enabled: false, ..s.clone() },
+            not_on: Some(format!("Your other changes were not saved: {e}")),
+        }),
+        (checked, _) => checked,
+    };
+    let result = match checked {
         Ok(checked) => {
             let s = Settings { changed_by: actor.clone(), changed_at: db::unix_now(), ..checked.settings };
             let saved = settings::save(&state.db, &s).await.map_err(|e| e.to_string());
@@ -171,7 +189,16 @@ pub async fn save(
     db::log_action(&state.db, &actor, "selfservice.settings", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
     match result {
         Ok((s, None)) => Redirect::to(&format!("/servers/{id}/self-service?done={}", if s.enabled { "on" } else { "off" })).into_response(),
-        Ok((_, Some(why))) => render(&state, &headers, &server, None, None, Some(format!("Saved, but self-service is still off: {why}"))).await,
+        Ok((s, Some(why))) => {
+            let said = if s.enabled {
+                format!("Saved. Self-service stays on, but: {why}")
+            } else if c.enabled {
+                format!("Saved, but self-service is still off: {why}")
+            } else {
+                format!("Self-service is off. {why}")
+            };
+            render(&state, &headers, &server, None, None, Some(said)).await
+        }
         Err(e) => {
             let form = FormView { enabled: c.enabled, account: c.account.clone(), ous: c.ous.clone(), ssh_keys: c.ssh_keys };
             render(&state, &headers, &server, Some(form), None, Some(e)).await
@@ -290,6 +317,26 @@ mod tests {
             c.insert("missing_any", &true);
         });
         assert!(only_policies.contains("Give it these rights") && !only_policies.contains("for the users in"));
+    }
+
+    #[test]
+    fn the_ssh_keys_box_is_never_greyed_out_while_it_is_ticked() {
+        let ticked = render(|c| {
+            c.insert("keys_ready", &false);
+            c.insert("form", &FormView { ssh_keys: true, ..Default::default() });
+        });
+        assert!(!ticked.contains(" disabled aria-describedby=\"ssKeysHelp\""), "a greyed-out box is not sent, and saving would turn keys off");
+        let foreign = render(|c| {
+            c.insert("keys_ready", &false);
+            c.insert("keys_foreign", &true);
+        });
+        assert!(foreign.contains(" disabled aria-describedby=\"ssKeysHelp\"") && foreign.contains("another schema file"));
+        let moved = render(|c| {
+            c.insert("saved", &Settings { enabled: true, ..Default::default() });
+            c.insert("changed_at", "2026-12-22 10:00 UTC");
+            c.insert("not_serving", "the server's address changed after self-service was turned on");
+        });
+        assert!(moved.contains("is not serving anyone") && moved.contains("address changed"));
     }
 
     #[test]

@@ -33,7 +33,9 @@ Type its name and password in **Account** and **Its password**.
 gets the same answer as a wrong password.
 
 **`ldaps://`.** People's passwords go from self-service to the DC, so the server must have
-an `ldaps://` address in EasyDC.
+an `ldaps://` address in EasyDC. Self-service keeps the address, and the *Skip TLS* setting,
+it was turned on with. If you edit either on the Servers page, it stops serving anyone until
+you save its settings again.
 
 Then click **Save**. If the account cannot yet change the users' phone, mobile and office
 (and SSH keys, if you allow them), or read the
@@ -44,16 +46,24 @@ admins may read a policy's settings otherwise. Without it, self-service would no
 lockout limit set for a group. The [Delegation](managing.md#delegation) page shows the
 rights on the OUs afterwards as *Self-service: phone, mobile and office* and
 *Self-service: SSH keys*. Changing a password with the current one needs no right of its
-own. Then tick **Turn self-service on for this domain** and save again.
+own. Then tick **Turn self-service on for this domain** and save again. Once it is on, a
+change that needs rights the account lacks, such as another OU, is saved and stays on: the
+page says what is missing, and people in that OU can sign in and change their password, but
+not yet their details, until you give the rights.
+
+A domain that locks an account after a single wrong password cannot use self-service, which
+could not try any password without locking the account. SSH keys need the `sshPublicKey`
+attribute from EasyDC's own schema file: one that came from another file has another
+identifier, and EasyDC cannot give the right to change it.
 
 The page shows the address to give people, such as `https://easydc.example.com:4000/`.
 
 !!! note "Who can never use it"
     Accounts only an admin may change (the built-in Administrator, and members of
     *Domain Admins*, *Administrators*, *Account Operators* and the domain's other admin
-    and operator groups, directly or through another group), disabled accounts, and the
-    accounts EasyDC and self-service sign in with. Their passwords are
-    never tried: they get the same message as a wrong password.
+    and operator groups, directly or through another group), disabled and expired accounts,
+    and the accounts EasyDC and self-service sign in with. Their passwords are never tried:
+    they get the same message as a wrong password.
 
 ## The port
 
@@ -62,7 +72,8 @@ The page shows the address to give people, such as `https://easydc.example.com:4
 | **Packages and the binary** | 4000. Set `EASYDC_SELF_SERVICE_PORT` in `/etc/default/easydc` or `/etc/sysconfig/easydc` for another, or `off` for none |
 | **Docker** | 4000 in the container. Publish it: `-p 4000:4000`, or `- "4000:4000"` in `compose.yaml` |
 
-If the port is taken, EasyDC logs a warning and runs without self-service.
+If the port is taken, or is EasyDC's own port, EasyDC logs a warning and runs without
+self-service.
 
 Open the port to the networks your users are on. Port 3000 can then stay open to admins
 only. Self-service answers only over HTTPS: on plain HTTP it refuses rather than redirects.
@@ -71,7 +82,14 @@ Self-service page shows.
 
 **Behind a reverse proxy**, it is set up like EasyDC itself (see
 [HTTPS](install.md#https)): the proxy sends `X-Forwarded-Proto` and passes on the address
-and port people typed. Give people the proxy's address.
+and port people typed. Give people the proxy's address. Have the proxy send
+`X-Forwarded-For` too, and set `EASYDC_TRUSTED_PROXIES` to its address, or a network such as
+`172.16.0.0/12` for a proxy in another container: self-service then counts wrong passwords
+by each person's address. Without it, everyone seems to come from the proxy, and 30 wrong
+passwords from anyone in 15 minutes pause everyone. A proxy on the same machine is always
+trusted. Rootless containers, whose network makes every connection come from one address,
+have the same problem, with no proxy to fix it: publish the port from a rootful container or
+a package instead.
 
 ## What people see
 
@@ -91,26 +109,32 @@ Someone whose password has expired, or must be changed, is taken straight to a f
 change it when they sign in, and is then signed in with the new one.
 
 A session ends after 15 minutes without use, after an hour in all, when the password is
-changed elsewhere, or when the account is disabled or moved out of the chosen OUs.
+changed elsewhere, or when the account is disabled, expires or is moved out of the chosen
+OUs.
 
 ## How it keeps accounts safe
 
 **No lockouts.** Before it tries a password, self-service reads the account's count of
 wrong passwords on the DC, and stops one short of the lockout limit in the policy that
 applies to that user, so guessing through self-service never locks anyone out. If that
-policy cannot be read, it does not try the password at all, and EasyDC's log says why. It keeps
-its own count too, per account and per address, and on a domain without a lockout limit it
-pauses an account after 5 wrong passwords in 15 minutes. Whoever is paused is told how long
-to wait.
+policy cannot be read, it does not try the password at all, and EasyDC's log says why. Tries
+for one account go one at a time, each reading the DC's count afresh, so many sent at once
+cannot lock it either. It keeps its own count too, per account and per address, and on a
+domain without a lockout limit it pauses an account after 5 wrong passwords in 15 minutes.
+Whoever is paused is told how long to wait. Times the DC wrote are given 5 minutes more, in
+case its clock is behind EasyDC's.
 
-**Nothing to learn.** A wrong password, a name that does not exist and an account that may
-not use self-service all get the same message, after the same time.
+**Nothing to learn.** A wrong password, a name that does not exist, a locked account and an
+account that may not use self-service all get the same message, after the same time, and
+are paused after as many tries. If self-service's account cannot read a user's account
+details, such as the count of wrong passwords, it tries no password for that user.
 
 **No key in the hour after a change.** For an hour after a password is changed, Samba still
 takes the old one. Whoever knew the old password could use that hour to add a key that
 outlives the change, so in that hour no key can be added, except by the person who made the
 change in self-service, who typed the new one. The page says when keys can be added again.
-If you changed `old password allowed period` in `smb.conf`, the hour is still an hour.
+If you changed `old password allowed period` in `smb.conf`, the hour is still an hour. It
+also has the 5 minutes more.
 
 **The audit log** has every change, with *(self-service)* after the name:
 `selfservice.password`, `selfservice.details` with the fields changed,
@@ -121,6 +145,8 @@ Passwords and keys are never written down. So are the admin's changes to the set
 ## Turning it off
 
 Untick **Turn self-service on for this domain** and save. Everyone signed in to it for that
-domain is signed out at once. The rights given to its account stay until you remove them on
+domain is signed out at once. Turning it off always works, even if the domain cannot be
+reached or its account is no longer safe to use; other changes made in the same save are
+then not kept. The rights given to its account stay until you remove them on
 the [Delegation](managing.md#delegation) page; the right to read the password policies is
 on the *Password Settings Container*, under *System*.

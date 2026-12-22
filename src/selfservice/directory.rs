@@ -39,7 +39,8 @@ pub fn dns_from_dn(dn: &str) -> String {
         .to_lowercase()
 }
 
-/// The domains self-service is on for.
+/// The domains self-service is on for, and still reaches at the address it
+/// was checked with.
 pub async fn domains(pool: &SqlitePool) -> Vec<Domain> {
     let servers: Vec<Server> = sqlx::query_as(
         "SELECT servers.* FROM servers JOIN self_service ON self_service.server_id = servers.id
@@ -53,7 +54,10 @@ pub async fn domains(pool: &SqlitePool) -> Vec<Domain> {
         if let Some(settings) = settings::load(pool, server.id).await
             && settings.enabled
         {
-            out.push(Domain { server, settings });
+            match settings.not_serving(&server) {
+                None => out.push(Domain { server, settings }),
+                Some(why) => tracing::warn!("self-service is not serving {}: {why}. Save its Self-service settings again.", server.name),
+            }
         }
     }
     out
@@ -91,59 +95,67 @@ pub fn parse(typed: &str) -> Option<Typed> {
     Some(Typed::Plain(t.to_string()))
 }
 
-/// The domains a name may be in, and the filter that finds it there.
-pub async fn candidates(domains: &[Domain], typed: &Typed) -> Vec<(Domain, String)> {
+/// The domains a name may be in, and the filter that finds it there; and
+/// why a domain could not be asked, if one could not.
+pub async fn candidates(domains: &[Domain], typed: &Typed) -> (Vec<(Domain, String)>, Option<String>) {
     let user = "(objectClass=user)(!(objectClass=computer))";
     let by_name = |n: &str| format!("(&{user}(sAMAccountName={}))", ldap_escape(n));
     match typed {
         // With several domains a plain name could be anyone's.
-        Typed::Plain(n) if domains.len() == 1 => vec![(domains[0].clone(), by_name(n))],
-        Typed::Plain(_) => Vec::new(),
+        Typed::Plain(n) if domains.len() == 1 => (vec![(domains[0].clone(), by_name(n))], None),
+        Typed::Plain(_) => (Vec::new(), None),
         Typed::At(n, d) => {
             let upn = format!("(&{user}(userPrincipalName={}))", ldap_escape(&format!("{n}@{d}")));
-            match domains.iter().find(|x| x.dns_name() == *d) {
+            let found = match domains.iter().find(|x| x.dns_name() == *d) {
                 Some(x) => vec![(x.clone(), format!("(&{user}(|(sAMAccountName={})(userPrincipalName={})))", ldap_escape(n), ldap_escape(&format!("{n}@{d}"))))],
                 // Another suffix: a user principal name in any of them.
                 None => domains.iter().map(|x| (x.clone(), upn.clone())).collect(),
-            }
+            };
+            (found, None)
         }
         Typed::Down(d, n) => {
             let mut out = Vec::new();
+            let mut trouble = None;
             for x in domains {
-                if netbios(x).await.is_some_and(|nb| nb.eq_ignore_ascii_case(d)) {
-                    out.push((x.clone(), by_name(n)));
+                match netbios(x).await {
+                    Ok(nb) if nb.eq_ignore_ascii_case(d) => out.push((x.clone(), by_name(n))),
+                    Ok(_) => {}
+                    Err(e) => trouble = Some(e),
                 }
             }
-            out
+            (out, trouble)
         }
     }
 }
 
-/// The domain's NetBIOS name, `LAB`, read once.
-async fn netbios(d: &Domain) -> Option<String> {
+/// The domain's NetBIOS name, `LAB`, read once. Err when the DC could not
+/// be asked, so that a name in that domain is not taken for nobody's.
+async fn netbios(d: &Domain) -> LdapResult<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static KNOWN: Mutex<Option<HashMap<(i64, String), String>>> = Mutex::new(None);
     let key = (d.server.id, d.server.ldap_url.clone());
-    if let Some(nb) = KNOWN.lock().ok()?.as_ref().and_then(|m| m.get(&key).cloned()) {
-        return Some(nb);
+    if let Some(nb) = KNOWN.lock().ok().and_then(|k| k.as_ref().and_then(|m| m.get(&key).cloned())) {
+        return Ok(nb);
     }
-    let (mut conn, base_dn) = ldap::open(&d.limited()).await.ok()?;
+    let (mut conn, base_dn) = ldap::open(&d.limited()).await?;
     let config = crate::fsmo::Partitions::read(&mut conn, &base_dn).await.config;
     let filter = format!("(&(objectClass=crossRef)(nCName={}))", ldap_escape(&base_dn));
     let (found, _) = conn
         .with_timeout(OP_TIMEOUT)
         .search(&format!("CN=Partitions,{config}"), Scope::OneLevel, &filter, vec!["nETBIOSName"])
         .await
-        .ok()?
+        .map_err(ldap::ldap_err)?
         .success()
-        .ok()?;
-    let nb = ldap::attr(&SearchEntry::construct(found.into_iter().next()?), "nETBIOSName");
+        .map_err(ldap::ldap_err)?;
+    let nb = found.into_iter().next().map(|e| ldap::attr(&SearchEntry::construct(e), "nETBIOSName")).unwrap_or_default();
     if nb.is_empty() {
-        return None;
+        return Err("Self-service could not read the domain's NetBIOS name.".into());
     }
-    KNOWN.lock().ok()?.get_or_insert_with(HashMap::new).insert(key, nb.clone());
-    Some(nb)
+    if let Ok(mut k) = KNOWN.lock() {
+        k.get_or_insert_with(HashMap::new).insert(key, nb.clone());
+    }
+    Ok(nb)
 }
 
 // ── the user ─────────────────────────────────────────────────────────────────
@@ -158,6 +170,8 @@ pub struct User {
     pub display_name: String,
     pub upn: String,
     pub disabled: bool,
+    /// Unix time the account expires; None if it does not.
+    pub account_expires: Option<i64>,
     pub locked: bool,
     pub password_expired: bool,
     /// As stored: 0 means it must be changed at the next sign-in.
@@ -179,13 +193,21 @@ pub struct User {
     pub manager: String,
 }
 
-const USER_ATTRS: [&str; 20] = [
+impl User {
+    /// Disabled, or past its expiry date: no password of it is tried.
+    pub fn closed(&self, now: i64) -> bool {
+        self.disabled || self.account_expires.is_some_and(|t| t <= now)
+    }
+}
+
+const USER_ATTRS: [&str; 21] = [
     "objectGUID",
     "sAMAccountName",
     "displayName",
     "userPrincipalName",
     "userAccountControl",
     "msDS-User-Account-Control-Computed",
+    "accountExpires",
     "pwdLastSet",
     "badPwdCount",
     "badPasswordTime",
@@ -239,19 +261,39 @@ fn first_value(dn: &str) -> String {
     if seen_equals { out } else { String::new() }
 }
 
-fn user_from(e: SearchEntry) -> Option<User> {
-    let guid = e.bin_attrs.get("objectGUID").and_then(|v| v.first()).map(|b| guid_hex(b))
-        .or_else(|| e.attrs.get("objectGUID").and_then(|v| v.first()).map(|s| guid_hex(s.as_bytes())))?;
+/// What every user has. Missing, they could not be read, and the checks
+/// that use them would pass when they should not.
+const REQUIRED: [&str; 5] = ["userAccountControl", "msDS-User-Account-Control-Computed", "accountExpires", "pwdLastSet", "badPwdCount"];
+
+fn never(ticks: i64) -> bool {
+    ticks <= 0 || ticks == i64::MAX
+}
+
+fn user_from(e: SearchEntry) -> LdapResult<Option<User>> {
+    let Some(guid) = e.bin_attrs.get("objectGUID").and_then(|v| v.first()).map(|b| guid_hex(b))
+        .or_else(|| e.attrs.get("objectGUID").and_then(|v| v.first()).map(|s| guid_hex(s.as_bytes())))
+    else {
+        return Ok(None);
+    };
+    if let Some(a) = REQUIRED.iter().find(|a| ldap::attr(&e, a).is_empty()) {
+        tracing::warn!("self-service: its account cannot read {a} of {}", e.dn);
+        return Err(format!(
+            "Self-service's account cannot read {a} of this account, so it cannot check it safely. \
+             An admin has to let it read users' account details."
+        ));
+    }
     let num = |k: &str| ldap::attr(&e, k).parse::<i64>().unwrap_or(0);
     let uac = num("userAccountControl");
     let computed = num("msDS-User-Account-Control-Computed");
     let expiry = num("msDS-UserPasswordExpiryTimeComputed");
-    Some(User {
+    let account_expires = num("accountExpires");
+    Ok(Some(User {
         guid,
         name: ldap::attr(&e, "sAMAccountName"),
         display_name: ldap::attr(&e, "displayName"),
         upn: ldap::attr(&e, "userPrincipalName"),
         disabled: uac & 0x2 != 0,
+        account_expires: (!never(account_expires)).then(|| ticks_to_unix(account_expires)),
         locked: computed & 0x10 != 0,
         password_expired: computed & 0x80_0000 != 0,
         pwd_last_set: num("pwdLastSet"),
@@ -267,7 +309,7 @@ fn user_from(e: SearchEntry) -> Option<User> {
         office: ldap::attr(&e, "physicalDeliveryOfficeName"),
         manager: first_value(&ldap::attr(&e, "manager")),
         dn: e.dn,
-    })
+    }))
 }
 
 /// The one user this filter finds; none if it finds none or several.
@@ -282,7 +324,10 @@ pub async fn find_user(conn: &mut ldap3::Ldap, base_dn: &str, filter: &str) -> L
     if found.len() != 1 {
         return Ok(None);
     }
-    Ok(found.into_iter().next().map(SearchEntry::construct).and_then(user_from))
+    match found.into_iter().next() {
+        Some(e) => user_from(SearchEntry::construct(e)),
+        None => Ok(None),
+    }
 }
 
 pub async fn user_by_guid(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> LdapResult<Option<User>> {
@@ -312,11 +357,23 @@ pub fn lockout(p: &PasswordPolicy) -> super::guard::Lockout {
     super::guard::Lockout { threshold: p.lockout_threshold, window: p.observation_minutes * 60 }
 }
 
-/// Whether self-service may act for this user: in one of the chosen OUs, not
-/// one of the two bind accounts, and not an account only an EasyDC admin may
-/// change. Asked at sign-in and again before every change.
+/// The domain's own lockout rules: what a name nobody has, or an account
+/// that may not use self-service, is counted with, so that it is paused
+/// like most real accounts are.
+pub async fn domain_rules(conn: &mut ldap3::Ldap, base_dn: &str) -> super::guard::Lockout {
+    ldap::get_password_policy(conn, base_dn).await.map(|p| lockout(&p)).unwrap_or(super::guard::Lockout::NONE)
+}
+
+/// Whether self-service may act for this user: enabled and not expired, in
+/// one of the chosen OUs, not one of the two bind accounts, and not an
+/// account only an EasyDC admin may change. Asked at sign-in and again
+/// before every change.
 pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &User) -> LdapResult<bool> {
-    if !d.settings.enabled || !d.settings.covers(&user.dn) || user.dn.eq_ignore_ascii_case(&d.settings.bind_dn) {
+    if !d.settings.enabled
+        || user.closed(crate::db::unix_now())
+        || !d.settings.covers(&user.dn)
+        || user.dn.eq_ignore_ascii_case(&d.settings.bind_dn)
+    {
         return Ok(false);
     }
     if let Some(main) = settings::find_account(conn, base_dn, &d.server.bind_dn).await?
@@ -502,14 +559,14 @@ mod tests {
     async fn a_plain_name_needs_a_domain_when_there_are_several() {
         let one = [domain(1, "OU=Staff,DC=lab,DC=test")];
         assert_eq!(one[0].dns_name(), "lab.test");
-        let found = candidates(&one, &Typed::Plain("a*n)(x".into())).await;
+        let (found, _) = candidates(&one, &Typed::Plain("a*n)(x".into())).await;
         assert_eq!(found[0].1, r"(&(objectClass=user)(!(objectClass=computer))(sAMAccountName=a\2an\29\28x))");
         let two = [domain(1, "OU=Staff,DC=lab,DC=test"), domain(2, "OU=People,DC=lab26,DC=test")];
-        assert!(candidates(&two, &Typed::Plain("ann".into())).await.is_empty());
-        let at = candidates(&two, &Typed::At("ann".into(), "lab26.test".into())).await;
+        assert!(candidates(&two, &Typed::Plain("ann".into())).await.0.is_empty());
+        let (at, _) = candidates(&two, &Typed::At("ann".into(), "lab26.test".into())).await;
         assert_eq!((at.len(), at[0].0.server.id), (1, 2));
         assert!(at[0].1.contains("(sAMAccountName=ann)") && at[0].1.contains("(userPrincipalName=ann@lab26.test)"));
-        let upn = candidates(&two, &Typed::At("ann".into(), "example.com".into())).await;
+        let (upn, _) = candidates(&two, &Typed::At("ann".into(), "example.com".into())).await;
         assert_eq!(upn.len(), 2, "another suffix is a user principal name, in any domain");
         assert!(!upn[0].1.contains("sAMAccountName"));
     }
@@ -527,6 +584,43 @@ mod tests {
         assert_eq!(first_value("CN=Ann Smith,OU=Staff,DC=lab,DC=test"), "Ann Smith");
         assert_eq!(first_value(r"CN=Smith\, Ann,OU=Staff,DC=lab,DC=test"), "Smith, Ann");
         assert_eq!(first_value(""), "");
+    }
+
+    fn entry(attrs: &[(&str, &str)]) -> SearchEntry {
+        let mut e = SearchEntry {
+            dn: "CN=Ann,OU=Staff,DC=lab,DC=test".into(),
+            attrs: attrs.iter().map(|(k, v)| (k.to_string(), vec![v.to_string()])).collect(),
+            bin_attrs: Default::default(),
+        };
+        e.bin_attrs.insert("objectGUID".into(), vec![vec![1; 16]]);
+        e
+    }
+
+    #[test]
+    fn an_account_is_read_only_if_its_checks_can_be() {
+        let all = [
+            ("userAccountControl", "512"),
+            ("msDS-User-Account-Control-Computed", "0"),
+            ("accountExpires", "9223372036854775807"),
+            ("pwdLastSet", "134422541390013810"),
+            ("badPwdCount", "0"),
+        ];
+        let u = user_from(entry(&all)).unwrap().unwrap();
+        assert!(!u.closed(2_000_000_000) && u.account_expires.is_none());
+        for missing in REQUIRED {
+            let some: Vec<_> = all.iter().copied().filter(|(k, _)| *k != missing).collect();
+            assert!(user_from(entry(&some)).unwrap_err().contains(missing), "{missing}");
+        }
+        let mut gone = all;
+        gone[0] = ("userAccountControl", "514");
+        assert!(user_from(entry(&gone)).unwrap().unwrap().closed(0), "disabled");
+        gone = all;
+        gone[2] = ("accountExpires", "134422541390013810");
+        let expired = user_from(entry(&gone)).unwrap().unwrap();
+        assert_eq!(expired.account_expires, Some(1_797_780_539));
+        assert!(expired.closed(1_797_780_539) && !expired.closed(1_797_780_538));
+        gone[2] = ("accountExpires", "0");
+        assert!(!user_from(entry(&gone)).unwrap().unwrap().closed(i64::MAX - 1));
     }
 
     #[test]

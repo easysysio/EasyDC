@@ -29,7 +29,7 @@
             <dd class="col-sm-9">
                 {% if site %}<span class="font-monospace">{{ site }}</span>
                 <div class="small text-muted">Give your users this address{% if not saved or not saved.enabled %} once it is on{% endif %}. Behind a reverse proxy it is the proxy's address instead.</div>
-                {% else %}<span class="text-warning"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Self-service is not listening on any port: EASYDC_SELF_SERVICE_PORT is off, or its port was taken when EasyDC started. EasyDC's log says which.</span>{% endif %}
+                {% else %}<span class="text-warning"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Self-service is not listening on any port: EASYDC_SELF_SERVICE_PORT is off or is EasyDC's own port, or its port was taken when EasyDC started. EasyDC's log says which.</span>{% endif %}
             </dd>
             <dt class="col-sm-3">Account</dt>
             <dd class="col-sm-9">
@@ -50,6 +50,10 @@
             <dd class="col-sm-9">{{ changed_at }} by {{ saved.changed_by }}</dd>
             {% endif %}
         </dl>
+        {% if not_serving %}
+        <div class="alert alert-danger mt-3 mb-0"><i class="bi bi-shield-exclamation me-1"></i>
+            Self-service is on but is not serving anyone: {{ not_serving }}. People's passwords go only to the address it was checked with. Save the settings below again to check them with the server as it is now.</div>
+        {% endif %}
         {% if not ldaps %}
         <div class="alert alert-warning mt-3 mb-0"><i class="bi bi-shield-exclamation me-1"></i>
             This server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://. Change it with the Edit button on this server's card on the <a href="/">Servers</a> page.</div>
@@ -109,10 +113,10 @@
         </fieldset>
 
         <div class="form-check mb-1">
-            <input class="form-check-input" type="checkbox" name="ssh_keys" value="1" id="ssKeys"{% if form.ssh_keys %} checked{% endif %}{% if not keys_ready %} disabled{% endif %} aria-describedby="ssKeysHelp">
+            <input class="form-check-input" type="checkbox" name="ssh_keys" value="1" id="ssKeys"{% if form.ssh_keys %} checked{% endif %}{% if not keys_ready and not form.ssh_keys %} disabled{% endif %} aria-describedby="ssKeysHelp">
             <label class="form-check-label" for="ssKeys">Users may add and remove their own SSH keys</label>
         </div>
-        <div id="ssKeysHelp" class="form-text mb-3 ms-4">{% if keys_ready %}Adding a key asks for the password again. A key keeps working after a password change, so whoever adds one can sign in to Linux servers until it is removed.{% else %}The domain's schema has no SSH key attribute yet: add it from a user's SSH keys tab first.{% endif %}</div>
+        <div id="ssKeysHelp" class="form-text mb-3 ms-4">{% if keys_ready %}Adding a key asks for the password again. A key keeps working after a password change, so whoever adds one can sign in to Linux servers until it is removed.{% elif keys_foreign %}The domain's sshPublicKey attribute came from another schema file than EasyDC's, so EasyDC cannot give self-service the right to change it.{% else %}The domain's schema has no SSH key attribute yet: add it from a user's SSH keys tab first.{% endif %}</div>
 
         <div class="form-check mb-3">
             <input class="form-check-input" type="checkbox" name="enabled" value="1" id="ssOn"{% if form.enabled %} checked{% endif %}>

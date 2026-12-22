@@ -79,12 +79,24 @@ async fn main() {
     };
 
     let self_service_port = match selfservice::port(std::env::var("EASYDC_SELF_SERVICE_PORT").ok().as_deref(), port) {
-        Ok(p) => p,
+        Ok((p, why_off)) => {
+            if let Some(why) = why_off {
+                eprintln!("EasyDC: {why}");
+            }
+            p
+        }
         Err(e) => {
             eprintln!("EasyDC: {}\n\n{}", e, USAGE);
             std::process::exit(2);
         }
     };
+    match selfservice::trusted_proxies(std::env::var("EASYDC_TRUSTED_PROXIES").ok().as_deref()) {
+        Ok(nets) => selfservice::set_trusted_proxies(nets),
+        Err(e) => {
+            eprintln!("EasyDC: {}\n\n{}", e, USAGE);
+            std::process::exit(2);
+        }
+    }
 
     let https = match tls::enabled(std::env::var("EASYDC_TLS").ok().as_deref()) {
         Ok(on) => on,
@@ -436,7 +448,9 @@ EASYDC_TLS=off to serve plain HTTP, behind a reverse proxy.
 
 Self-service, where domain users change their own password, has a port of
 its own: 4000, or $EASYDC_SELF_SERVICE_PORT (off for none). It is off for
-each domain until an admin turns it on.
+each domain until an admin turns it on. Behind a reverse proxy, set
+$EASYDC_TRUSTED_PROXIES to the proxy's address, so that its limit on wrong
+passwords counts each person's address rather than the proxy's.
 
 The SQLite database (easydc.db) is created in the working directory.";
 

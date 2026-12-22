@@ -84,7 +84,7 @@
             </div>
         </div>
 
-        {% if keys or keys_error %}
+        {% if keys is defined or keys_error %}
         <div class="card shadow-sm mb-4">
             <div class="card-body p-4">
                 <h2 class="h5 mb-1">SSH keys</h2>

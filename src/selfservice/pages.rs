@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    extract::{ConnectInfo, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -41,6 +41,8 @@ pub fn router(state: SsState) -> Router {
         .route("/sign-out", post(sign_out))
         .route("/healthz", get(|| async { "ok" }))
         .route("/static/*path", get(crate::assets::serve))
+        // A form here holds a name, passwords or one SSH key: nothing bigger.
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(only_safe_requests))
         .layer(middleware::map_response(headers))
         .with_state(state)
@@ -92,8 +94,9 @@ fn render(state: &SsState, name: &str, ctx: &Context) -> Response {
     }
 }
 
-fn address(info: &Option<ConnectInfo<SocketAddr>>) -> String {
-    info.as_ref().map(|c| c.0.ip().to_string()).unwrap_or_else(|| "unknown".into())
+/// Where the request came from, for the limit on wrong passwords per address.
+fn address(info: &Option<ConnectInfo<SocketAddr>>, headers: &HeaderMap) -> String {
+    info.as_ref().map(|c| super::client_address(c.0.ip(), headers)).unwrap_or_else(|| "unknown".into())
 }
 
 /// Every answer to a password takes at least this long, so how fast it
@@ -107,7 +110,9 @@ async fn in_steady_time<T>(work: impl std::future::Future<Output = T>) -> T {
     out
 }
 
-const REFUSED: &str = "The name or password is wrong, or this account cannot use self-service.";
+/// Also for a locked account: Samba says "locked" whatever the password, so
+/// saying so would tell anyone which names are real.
+const REFUSED: &str = "The name or password is wrong, the account is locked, or it cannot use self-service.";
 const LOCKED: &str = "This account is locked after too many wrong passwords. It unlocks by itself after a while, \
     or the help desk can unlock it.";
 const NOT_ALLOWED: &str = "This account may not change its own password. Ask the help desk.";
@@ -141,8 +146,9 @@ enum Lookup {
     Unavailable(String),
 }
 
-/// Find the account a typed name means, and whether it may try a password
-/// now. Counts nothing: the caller does, once the password is checked.
+/// Find the account a typed name means. A name nobody has is counted as a
+/// wrong password, with the domain's own lockout rules; an account's
+/// password is counted by the caller, once it is checked.
 async fn look_up(db: &SqlitePool, typed: &str, addr: &str, now: i64) -> Lookup {
     let addr_key = guard::address_key(addr);
     if let Some(w) = guard::wait(&[&addr_key], now) {
@@ -154,11 +160,11 @@ async fn look_up(db: &SqlitePool, typed: &str, addr: &str, now: i64) -> Lookup {
         guard::failed(&name_key, None, addr, now);
         return Lookup::Refused;
     };
-    let candidates = directory::candidates(&domains, &t).await;
-    if candidates.is_empty() && matches!(t, Typed::Plain(_)) && domains.len() > 1 {
+    let (candidates, mut trouble) = directory::candidates(&domains, &t).await;
+    if candidates.is_empty() && trouble.is_none() && matches!(t, Typed::Plain(_)) && domains.len() > 1 {
         return Lookup::NeedDomain;
     }
-    let mut trouble = None;
+    let mut rules = None;
     for (domain, filter) in candidates {
         let limited = domain.limited();
         let (mut conn, base_dn) = match ldap::open(&limited).await {
@@ -174,7 +180,11 @@ async fn look_up(db: &SqlitePool, typed: &str, addr: &str, now: i64) -> Lookup {
                 let key = guard::account_key(domain.server.id, &user.guid);
                 return Lookup::Found(Box::new(Found { domain, conn, base_dn, url, user, key }));
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if rules.is_none() {
+                    rules = Some(directory::domain_rules(&mut conn, &base_dn).await);
+                }
+            }
             Err(e) => trouble = Some(e),
         }
     }
@@ -185,23 +195,35 @@ async fn look_up(db: &SqlitePool, typed: &str, addr: &str, now: i64) -> Lookup {
     if let Some(w) = guard::wait(&[&name_key], now) {
         return Lookup::Wait(w);
     }
-    guard::failed(&name_key, None, addr, now);
+    guard::failed(&name_key, rules, addr, now);
     Lookup::Refused
 }
 
+/// Leave to try a password: the account's lockout rules and password
+/// policy, and its turn, which is held until the answer is counted.
+struct Try {
+    rules: guard::Lockout,
+    policy: ldap::PasswordPolicy,
+    _turn: guard::Turn,
+}
+
 /// Whether the account may try a password now: it may use self-service, and
-/// one more wrong password would not lock it. Ok carries its lockout rules.
-async fn may_try(f: &mut Found, addr: &str, now: i64) -> Result<(guard::Lockout, ldap::PasswordPolicy), Lookup> {
+/// one more wrong password would not lock it. Tries for one account go one
+/// at a time, each with the account as the DC has it once its turn comes.
+async fn may_try(f: &mut Found, addr: &str, now: i64) -> Result<Try, Lookup> {
     if let Some(w) = guard::wait(&[&f.key, &guard::address_key(addr)], now) {
         return Err(Lookup::Wait(w));
     }
+    let turn = guard::take_turn(&f.key, addr).await.map_err(Lookup::Wait)?;
+    match directory::user_by_guid(&mut f.conn, &f.base_dn, &f.user.guid).await {
+        Ok(Some(user)) => f.user = user,
+        Ok(None) => return Err(refuse(f, addr, now).await),
+        Err(e) => return Err(Lookup::Unavailable(e)),
+    }
     match directory::may_use(&mut f.conn, &f.base_dn, &f.domain, &f.user).await {
         Ok(true) => {}
-        Ok(false) => {
-            // Not tried against the DC at all, but slowed like any other.
-            guard::failed(&f.key, None, addr, now);
-            return Err(Lookup::Refused);
-        }
+        // Not tried against the DC at all, but counted like a name nobody has.
+        Ok(false) => return Err(refuse(f, addr, now).await),
         Err(e) => return Err(Lookup::Unavailable(e)),
     }
     let policy = match directory::policy(&mut f.conn, &f.base_dn, &f.user).await {
@@ -209,19 +231,30 @@ async fn may_try(f: &mut Found, addr: &str, now: i64) -> Result<(guard::Lockout,
         // The password is not tried. Said like a refusal, and logged for the admin.
         Err(e) if e == directory::UNREADABLE_PSO => {
             tracing::warn!("self-service: {} ({}): {e}", f.user.name, f.user.pso);
-            guard::failed(&f.key, None, addr, now);
-            return Err(Lookup::Refused);
+            return Err(refuse(f, addr, now).await);
         }
         Err(e) => return Err(Lookup::Unavailable(e)),
     };
     let rules = directory::lockout(&policy);
-    // A locked account counts no more wrong passwords, and the right one says so.
+    if rules.allowed().is_none() {
+        tracing::warn!("self-service: {} is locked after one wrong password, so no password of it is tried", f.user.name);
+        return Err(refuse(f, addr, now).await);
+    }
+    // A locked account counts no more wrong passwords.
     if !f.user.locked
         && let Some(w) = guard::dc_wait(rules, f.user.bad_pwd_count, f.user.bad_password_time, now)
     {
         return Err(Lookup::Wait(w));
     }
-    Ok((rules, policy))
+    Ok(Try { rules, policy, _turn: turn })
+}
+
+/// Refused without trying the password, and counted as a name nobody has
+/// would be.
+async fn refuse(f: &mut Found, addr: &str, now: i64) -> Lookup {
+    let rules = directory::domain_rules(&mut f.conn, &f.base_dn).await;
+    guard::failed(&f.key, Some(rules), addr, now);
+    Lookup::Refused
 }
 
 fn lookup_message(l: &Lookup, domains: &[String]) -> String {
@@ -277,6 +310,7 @@ enum SignedIn {
 
 async fn sign_in(
     State(state): State<SsState>,
+    headers: HeaderMap,
     info: Option<ConnectInfo<SocketAddr>>,
     Form(f): Form<SignInForm>,
 ) -> Response {
@@ -284,7 +318,7 @@ async fn sign_in(
     if !open {
         return render(&state, "ss_closed.html", &ctx);
     }
-    let addr = address(&info);
+    let addr = address(&info, &headers);
     let domains: Vec<String> = ctx.get("domains").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let outcome = in_steady_time(async {
         let now = db::unix_now();
@@ -292,8 +326,8 @@ async fn sign_in(
             Lookup::Found(found) => found,
             other => return SignedIn::Refused(lookup_message(&other, &domains)),
         };
-        let rules = match may_try(&mut found, &addr, now).await {
-            Ok((rules, _)) => rules,
+        let t = match may_try(&mut found, &addr, now).await {
+            Ok(t) => t,
             Err(other) => return SignedIn::Refused(lookup_message(&other, &domains)),
         };
         let limited = found.domain.limited();
@@ -318,12 +352,12 @@ async fn sign_in(
                 guard::succeeded(&found.key);
                 SignedIn::MustChange(expired)
             }
-            Ok(Bind::Locked) => SignedIn::Refused(LOCKED.into()),
-            Ok(Bind::Wrong) => {
-                guard::failed(&found.key, Some(rules), &addr, now);
+            // "Locked" comes whatever the password, and "disabled" only for
+            // the right one: both are answered and counted as a wrong one.
+            Ok(Bind::Wrong | Bind::Locked | Bind::Closed) => {
+                guard::failed(&found.key, Some(t.rules), &addr, now);
                 SignedIn::Refused(REFUSED.into())
             }
-            Ok(Bind::Closed) => SignedIn::Refused(REFUSED.into()),
             Err(e) => SignedIn::Refused(lookup_message(&Lookup::Unavailable(e), &domains)),
         }
     })
@@ -376,8 +410,10 @@ enum Changed {
     Refused(String),
 }
 
-/// Send the change for a found account, counting a wrong old password.
-async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, f: &PasswordForm, addr: &str, now: i64) -> Changed {
+/// Send the change for a found account, counting a wrong old password. Not
+/// `signed_in`, "locked" and "may not change it" are said like a wrong
+/// password: neither depends on the password typed.
+async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, f: &PasswordForm, addr: &str, now: i64, signed_in: bool) -> Changed {
     let result = directory::change_password(&mut found.conn, &found.user.dn, &f.old, &f.new).await;
     let outcome = match &result {
         Ok(Change::Done) => {
@@ -393,7 +429,14 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
             Changed::Refused(REFUSED.into())
         }
         Ok(Change::Rules(why)) => Changed::Refused(why.clone()),
-        Ok(Change::Locked) => Changed::Refused(LOCKED.into()),
+        Ok(Change::Locked | Change::NotAllowed) if !signed_in => {
+            guard::failed(&found.key, Some(rules), addr, now);
+            Changed::Refused(REFUSED.into())
+        }
+        Ok(Change::Locked) => {
+            guard::failed(&found.key, Some(rules), addr, now);
+            Changed::Refused(LOCKED.into())
+        }
         Ok(Change::NotAllowed) => Changed::Refused(NOT_ALLOWED.into()),
         Err(e) => Changed::Refused(format!("Self-service could not reach the domain just now. Try again in a minute. ({e})")),
     };
@@ -401,6 +444,8 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
     let logged: Result<(), String> = match (&outcome, &result) {
         (Changed::Done(_), _) => Ok(()),
         (_, Ok(Change::WrongOld)) => Err("The current password typed was wrong.".into()),
+        (_, Ok(Change::Locked)) => Err("The account is locked.".into()),
+        (_, Ok(Change::NotAllowed)) => Err("The account may not change its own password.".into()),
         (Changed::Refused(why), _) => Err(why.clone()),
     };
     let actor = format!("{} (self-service)", found.user.name);
@@ -412,6 +457,7 @@ async fn send_change(db: &SqlitePool, found: &mut Found, rules: guard::Lockout, 
 /// session yet, so the current password is typed again.
 async fn change_at_sign_in(
     State(state): State<SsState>,
+    headers: HeaderMap,
     info: Option<ConnectInfo<SocketAddr>>,
     Form(f): Form<PasswordForm>,
 ) -> Response {
@@ -424,7 +470,7 @@ async fn change_at_sign_in(
         ctx.insert("error", why);
         return render(&state, "ss_change.html", &ctx);
     }
-    let addr = address(&info);
+    let addr = address(&info, &headers);
     let domains: Vec<String> = ctx.get("domains").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let outcome = in_steady_time(async {
         let now = db::unix_now();
@@ -432,8 +478,8 @@ async fn change_at_sign_in(
             Lookup::Found(found) => found,
             other => return Err(lookup_message(&other, &domains)),
         };
-        let (rules, policy) = may_try(&mut found, &addr, now).await.map_err(|l| lookup_message(&l, &domains))?;
-        match send_change(&state.db, &mut found, rules, &f, &addr, now).await {
+        let t = may_try(&mut found, &addr, now).await.map_err(|l| lookup_message(&l, &domains))?;
+        match send_change(&state.db, &mut found, t.rules, &f, &addr, now, false).await {
             Changed::Done(pwd_last_set) => {
                 let s = Session {
                     server_id: found.domain.server.id,
@@ -446,7 +492,7 @@ async fn change_at_sign_in(
                 };
                 session::start(&state.db, &s).await.map_err(|e| format!("Your password was changed. Sign in with the new one. ({e})"))
             }
-            Changed::Refused(why) => Err(format!("{why}{}", rules_hint(&why, &policy))),
+            Changed::Refused(why) => Err(format!("{why}{}", rules_hint(&why, &t.policy))),
         }
     })
     .await;
@@ -522,8 +568,14 @@ async fn me(state: &SsState, headers: &HeaderMap) -> Result<Me, Box<Response>> {
         }
     };
     let user = match directory::user_by_guid(&mut conn, &base_dn, &s.guid).await {
-        Ok(Some(u)) if !u.disabled && domain.settings.covers(&u.dn) && u.pwd_last_set == s.pwd_last_set => u,
-        _ => return Err(Box::new(end().await)),
+        Ok(Some(u)) if !u.closed(now) && domain.settings.covers(&u.dn) && u.pwd_last_set == s.pwd_last_set => u,
+        Ok(_) => return Err(Box::new(end().await)),
+        // The DC did not answer: the session is still good.
+        Err(e) => {
+            let mut ctx = Context::new();
+            ctx.insert("error", &format!("Self-service could not reach the domain just now. Try again in a minute. ({e})"));
+            return Err(Box::new(render(state, "ss_closed.html", &ctx)));
+        }
     };
     if now - s.last_seen >= 60 {
         session::touch(&state.db, &token, now).await;
@@ -571,11 +623,12 @@ async fn home(State(state): State<SsState>, headers: HeaderMap, Query(q): Query<
 const OLD_PASSWORD_HOUR: i64 = 60 * 60;
 
 /// Until when no key may be added: an hour after the password's last change,
-/// when whoever knew the old one could still have signed in with it. Not in
-/// the session that made that change, which typed the new one.
+/// when whoever knew the old one could still have signed in with it, and a
+/// few minutes more in case the DC's clock is behind EasyDC's. Not in the
+/// session that made that change, which typed the new one.
 fn keys_closed_until(user: &User, s: &Session, now: i64) -> Option<i64> {
     let changed = directory::ticks_to_unix(user.pwd_last_set);
-    let until = changed + OLD_PASSWORD_HOUR;
+    let until = changed + OLD_PASSWORD_HOUR + guard::CLOCK_MARGIN;
     (changed > 0 && now < until && s.changed_here == 0).then_some(until)
 }
 
@@ -624,12 +677,12 @@ async fn change_password(
     if let Some(why) = first_look(&f) {
         return show_home(&state, &mut me, None, Some(why.into())).await;
     }
-    let addr = address(&info);
+    let addr = address(&info, &headers);
     let outcome = in_steady_time(async {
         let now = db::unix_now();
         // The page lists the rules itself.
-        let (rules, _) = may_try(&mut me.found, &addr, now).await.map_err(|l| lookup_message(&l, &[]))?;
-        match send_change(&state.db, &mut me.found, rules, &f, &addr, now).await {
+        let t = may_try(&mut me.found, &addr, now).await.map_err(|l| lookup_message(&l, &[]))?;
+        match send_change(&state.db, &mut me.found, t.rules, &f, &addr, now, true).await {
             Changed::Done(pwd_last_set) => {
                 session::changed_password(&state.db, &me.token, &me.session, pwd_last_set, now).await;
                 Ok(())
@@ -713,7 +766,7 @@ async fn add_key(
     if !me.found.domain.settings.ssh_keys {
         return Redirect::to("/").into_response();
     }
-    let addr = address(&info);
+    let addr = address(&info, &headers);
     let result: Result<crate::sshkey::Key, String> = in_steady_time(async {
         let now = db::unix_now();
         if let Some(until) = keys_closed_until(&me.found.user, &me.session, now) {
@@ -725,15 +778,18 @@ async fn add_key(
         }
         still_allowed(&mut me).await?;
         // The password again: a key keeps working after the password changes.
-        let (rules, _) = may_try(&mut me.found, &addr, now).await.map_err(|l| lookup_message(&l, &[]))?;
+        let t = may_try(&mut me.found, &addr, now).await.map_err(|l| lookup_message(&l, &[]))?;
         let limited = me.found.domain.limited();
         match directory::check_password(&limited, &me.found.url, &me.found.user.dn, &f.password).await? {
             Bind::Right => guard::succeeded(&me.found.key),
             Bind::Wrong => {
-                guard::failed(&me.found.key, Some(rules), &addr, now);
+                guard::failed(&me.found.key, Some(t.rules), &addr, now);
                 return Err("The password is wrong.".into());
             }
-            Bind::Locked => return Err(LOCKED.into()),
+            Bind::Locked => {
+                guard::failed(&me.found.key, Some(t.rules), &addr, now);
+                return Err(LOCKED.into());
+            }
             Bind::MustChange(_) | Bind::Closed => return Err(REFUSED.into()),
         }
         crate::sshkey::add(&mut me.found.conn, &me.found.user.dn, "This account", &f.key).await
@@ -905,8 +961,10 @@ mod tests {
         let ticks = changed_unix * 10_000_000 + 116_444_736_000_000_000;
         let user = User { pwd_last_set: ticks, ..Default::default() };
         let s = Session { server_id: 1, guid: "g".into(), username: "ann".into(), pwd_last_set: ticks, changed_here: 0, created_at: 0, last_seen: 0 };
-        assert_eq!(keys_closed_until(&user, &s, changed_unix + 60), Some(changed_unix + 3600));
-        assert_eq!(keys_closed_until(&user, &s, changed_unix + 3600), None, "an hour later");
+        let closed = changed_unix + 3600 + guard::CLOCK_MARGIN;
+        assert_eq!(keys_closed_until(&user, &s, changed_unix + 60), Some(closed));
+        assert_eq!(keys_closed_until(&user, &s, changed_unix + 3600), Some(closed), "the DC's clock may be behind");
+        assert_eq!(keys_closed_until(&user, &s, closed), None, "an hour and the margin later");
         let here = Session { changed_here: changed_unix, ..s.clone() };
         assert_eq!(keys_closed_until(&user, &here, changed_unix + 60), None, "the session that made the change typed the new one");
         let must_change = User { pwd_last_set: 0, ..Default::default() };
@@ -929,6 +987,9 @@ mod tests {
         let html = t.render("ss_home.html", &c).unwrap();
         assert!(html.contains(r#"name="phone" class="form-control" value="100""#) && html.contains("Engineer") && html.contains("Bob Boss"));
         assert!(!html.contains("SSH keys"), "only where an admin allowed them");
+        c.insert("keys", &Vec::<crate::sshkey::Key>::new());
+        let html = t.render("ss_home.html", &c).unwrap();
+        assert!(html.contains("You have no SSH keys") && html.contains(r#"action="/keys/add""#), "the first key can be added");
         let key = crate::sshkey::Key { kind: "ssh-ed25519".into(), label: "ED25519".into(), fingerprint: "SHA256:abc".into(), comment: "ann@laptop".into(), problem: None };
         c.insert("keys", &vec![key]);
         let html = t.render("ss_home.html", &c).unwrap();

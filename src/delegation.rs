@@ -689,6 +689,14 @@ async fn grant_to(
     Ok((name, t.label))
 }
 
+/// Whether the schema's sshPublicKey is the one from EasyDC's own schema
+/// file, whose GUID self-service's SSH keys task names. Another schema
+/// file gives it another GUID, and the task could not be given.
+pub async fn ssh_key_delegable(conn: &mut ldap3::Ldap, base_dn: &str) -> bool {
+    let p = Partitions::read(conn, base_dn).await;
+    names(conn, &p, &HashSet::from([guid_bytes(SSH_PUBLIC_KEY.guid)])).await.confirms(SSH_PUBLIC_KEY)
+}
+
 /// Whether any of these SIDs (an account and its groups) has the task on the
 /// OU `dn`, set there or inherited from above.
 pub async fn has_task(conn: &mut ldap3::Ldap, dn: &str, sids: &[Vec<u8>], key: &str) -> LdapResult<bool> {

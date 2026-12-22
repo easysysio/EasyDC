@@ -36,7 +36,7 @@ few minutes; the audit log records it as failed, with the reason.
 | | |
 |---|---|
 | **Web UI** | HTTPS on `0.0.0.0:3000`, or `--port` / `EASYDC_PORT`; plain HTTP is redirected. `EASYDC_TLS=off` serves plain HTTP |
-| **Self-service** | HTTPS on `0.0.0.0:4000`, or `EASYDC_SELF_SERVICE_PORT`; `off` for none. Plain HTTP is refused. See [Self-service](self-service.md) |
+| **Self-service** | HTTPS on `0.0.0.0:4000`, or `EASYDC_SELF_SERVICE_PORT`; `off` for none. Plain HTTP is refused. `EASYDC_TRUSTED_PROXIES` names reverse proxies whose `X-Forwarded-For` it believes. See [Self-service](self-service.md) |
 | **Database** | `/var/lib/easydc/easydc.db` when installed from a package; `/data/easydc.db` in the Docker image; `easydc.db` in the working directory otherwise |
 | **Outbound** | LDAP / LDAPS to each domain controller you add |
 

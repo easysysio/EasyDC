@@ -28,12 +28,30 @@ pub struct Settings {
     pub ssh_keys: bool,
     pub changed_by: String,
     pub changed_at: i64,
+    /// The server's address and Skip TLS when these settings were checked:
+    /// people's passwords go only there.
+    pub ldap_url: String,
+    pub skip_tls: bool,
 }
 
 impl Settings {
     /// The server, signing in as the limited account instead of EasyDC's.
     pub fn limited(&self, server: &Server) -> Server {
         Server { bind_dn: self.bind_dn.clone(), bind_password: self.bind_password.clone(), ..server.clone() }
+    }
+
+    /// Why self-service may not use the server as it is now, if it may not:
+    /// its address or Skip TLS changed since these settings were checked.
+    pub fn not_serving(&self, server: &Server) -> Option<&'static str> {
+        if !server.ldap_url.trim().eq_ignore_ascii_case(self.ldap_url.trim()) {
+            Some("the server's address changed after self-service was turned on")
+        } else if server.skip_tls != self.skip_tls {
+            Some("the server's Skip TLS setting changed after self-service was turned on")
+        } else if !server.ldap_url.trim().to_ascii_lowercase().starts_with("ldaps://") {
+            Some("the server's address starts with ldap://")
+        } else {
+            None
+        }
     }
 
     /// Whether `dn` is in one of the chosen OUs, at any depth.
@@ -53,17 +71,23 @@ pub async fn init(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ous           TEXT NOT NULL DEFAULT '',
             ssh_keys      INTEGER NOT NULL DEFAULT 0,
             changed_by    TEXT NOT NULL DEFAULT '',
-            changed_at    INTEGER NOT NULL DEFAULT 0
+            changed_at    INTEGER NOT NULL DEFAULT 0,
+            ldap_url      TEXT NOT NULL DEFAULT '',
+            skip_tls      INTEGER NOT NULL DEFAULT 0
         )",
     )
     .execute(pool)
     .await?;
+    // Tables from test builds of 0.10.0 had neither.
+    let _ = sqlx::query("ALTER TABLE self_service ADD COLUMN ldap_url TEXT NOT NULL DEFAULT ''").execute(pool).await;
+    let _ = sqlx::query("ALTER TABLE self_service ADD COLUMN skip_tls INTEGER NOT NULL DEFAULT 0").execute(pool).await;
     Ok(())
 }
 
 pub async fn load(pool: &SqlitePool, server_id: i64) -> Option<Settings> {
     let row = sqlx::query(
-        "SELECT enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at FROM self_service WHERE server_id = ?",
+        "SELECT enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls
+         FROM self_service WHERE server_id = ?",
     )
     .bind(server_id)
     .fetch_optional(pool)
@@ -79,16 +103,19 @@ pub async fn load(pool: &SqlitePool, server_id: i64) -> Option<Settings> {
         ssh_keys: row.get::<i64, _>("ssh_keys") != 0,
         changed_by: row.get("changed_by"),
         changed_at: row.get("changed_at"),
+        ldap_url: row.get("ldap_url"),
+        skip_tls: row.get::<i64, _>("skip_tls") != 0,
     })
 }
 
 pub async fn save(pool: &SqlitePool, s: &Settings) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO self_service (server_id, enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO self_service (server_id, enabled, bind_dn, bind_password, ous, ssh_keys, changed_by, changed_at, ldap_url, skip_tls)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (server_id) DO UPDATE SET enabled = excluded.enabled, bind_dn = excluded.bind_dn,
              bind_password = excluded.bind_password, ous = excluded.ous, ssh_keys = excluded.ssh_keys,
-             changed_by = excluded.changed_by, changed_at = excluded.changed_at",
+             changed_by = excluded.changed_by, changed_at = excluded.changed_at,
+             ldap_url = excluded.ldap_url, skip_tls = excluded.skip_tls",
     )
     .bind(s.server_id)
     .bind(s.enabled as i64)
@@ -98,6 +125,8 @@ pub async fn save(pool: &SqlitePool, s: &Settings) -> Result<(), sqlx::Error> {
     .bind(s.ssh_keys as i64)
     .bind(&s.changed_by)
     .bind(s.changed_at)
+    .bind(&s.ldap_url)
+    .bind(s.skip_tls as i64)
     .execute(pool)
     .await?;
     Ok(())
@@ -119,7 +148,8 @@ pub struct Account {
     pub disabled: bool,
 }
 
-/// The user named by a DN, a user principal name or an account name.
+/// The user named by a DN, a user principal name, or an account name with
+/// or without its domain (`LAB\name`).
 pub async fn find_account(conn: &mut ldap3::Ldap, base_dn: &str, text: &str) -> LdapResult<Option<Account>> {
     let text = text.trim();
     if text.is_empty() {
@@ -129,7 +159,8 @@ pub async fn find_account(conn: &mut ldap3::Ldap, base_dn: &str, text: &str) -> 
     let (base, scope, filter) = if text.contains('=') {
         (text, Scope::Base, format!("(&{users})"))
     } else {
-        let t = ldap_escape(text);
+        let name = text.rsplit_once('\\').map_or(text, |(_, n)| n);
+        let t = ldap_escape(name);
         (base_dn, Scope::Subtree, format!("(&{users}(|(sAMAccountName={t})(userPrincipalName={t})))"))
     };
     let found = conn
@@ -172,16 +203,28 @@ pub struct Choice {
     pub ssh_keys: bool,
 }
 
-/// The settings to save, and, if they cannot be turned on yet, why not.
+/// The settings to save, and, if something is not ready, what: when it
+/// was on and only rights are missing, it stays on; otherwise it is off.
 #[derive(Debug)]
 pub struct Checked {
     pub settings: Settings,
     pub not_on: Option<String>,
 }
 
+/// Why self-service cannot be on with some settings.
+#[derive(Debug, PartialEq)]
+enum NotReady {
+    /// It must not be on: people's passwords or their accounts would not be safe.
+    Never(String),
+    /// The account lacks rights: people can sign in and change their
+    /// password, but not all their details yet.
+    Rights(String),
+}
+
 /// Check the admin's choice with EasyDC's own connection `conn`. What would
 /// make the account unsafe stops it being saved at all; what only stops
-/// self-service working (rights not given yet) saves it turned off.
+/// self-service working (rights not given yet) saves it turned off, or on
+/// if it was on already.
 pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved: Option<&Settings>, c: &Choice) -> LdapResult<Checked> {
     let account = find_account(conn, base_dn, &c.account)
         .await?
@@ -223,6 +266,9 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
     if c.ssh_keys && !crate::sshkey::ready(conn, &schema).await? {
         return Err("The domain's schema has no SSH key attribute yet. Add it from a user's SSH keys tab first, or leave SSH keys off.".into());
     }
+    if c.ssh_keys && !delegation::ssh_key_delegable(conn, base_dn).await {
+        return Err(FOREIGN_SSH_KEY.into());
+    }
 
     let settings = Settings {
         server_id: server.id,
@@ -231,6 +277,8 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
         bind_password: password,
         ous,
         ssh_keys: c.ssh_keys,
+        ldap_url: server.ldap_url.trim().to_string(),
+        skip_tls: server.skip_tls,
         ..Default::default()
     };
 
@@ -242,37 +290,57 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
     })?;
     let _ = as_account.unbind().await;
 
-    let not_on = if c.enabled { not_ready(conn, base_dn, server, &settings, &account).await? } else { None };
-    Ok(Checked { settings: Settings { enabled: c.enabled && not_on.is_none(), ..settings }, not_on })
+    let was_on = saved.is_some_and(|s| s.enabled);
+    let not_ready = if c.enabled { not_ready(conn, base_dn, server, &settings, &account).await? } else { None };
+    let enabled = c.enabled
+        && match &not_ready {
+            None => true,
+            Some(NotReady::Rights(_)) => was_on,
+            Some(NotReady::Never(_)) => false,
+        };
+    let not_on = not_ready.map(|n| match n {
+        NotReady::Never(why) | NotReady::Rights(why) => why,
+    });
+    Ok(Checked { settings: Settings { enabled, ..settings }, not_on })
 }
 
+pub const FOREIGN_SSH_KEY: &str = "The domain's sshPublicKey attribute came from another schema file than EasyDC's, \
+     so EasyDC cannot give self-service the right to change it. Leave SSH keys off.";
+
 /// Why self-service cannot be turned on with these settings, if anything.
-async fn not_ready(conn: &mut ldap3::Ldap, base_dn: &str, server: &Server, s: &Settings, account: &Account) -> LdapResult<Option<String>> {
+async fn not_ready(conn: &mut ldap3::Ldap, base_dn: &str, server: &Server, s: &Settings, account: &Account) -> LdapResult<Option<NotReady>> {
     if !server.ldap_url.to_ascii_lowercase().starts_with("ldaps://") {
-        return Ok(Some(
+        return Ok(Some(NotReady::Never(
             "The server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://: \
              change it with the Edit button on this server's card on the Servers page."
                 .into(),
-        ));
+        )));
     }
     if s.ous.is_empty() {
-        return Ok(Some("Choose at least one OU whose users may use self-service.".into()));
+        return Ok(Some(NotReady::Never("Choose at least one OU whose users may use self-service.".into())));
+    }
+    if ldap::get_password_policy(conn, base_dn).await?.lockout_threshold == 1 {
+        return Ok(Some(NotReady::Never(
+            "The domain locks an account after one wrong password, so self-service could not try any password without locking it. \
+             Raise the lockout threshold in the domain's password policy first."
+                .into(),
+        )));
     }
     let missing = missing_rights(conn, base_dn, s, account).await?;
     if !missing.ous.is_empty() {
-        return Ok(Some(format!(
+        return Ok(Some(NotReady::Rights(format!(
             "{} cannot yet change {} for the users in {}. Use \"Give it these rights\" below, then turn it on.",
             account.name,
             missing_what(s),
             missing.ous.join(", ")
-        )));
+        ))));
     }
     if missing.policies {
-        return Ok(Some(format!(
+        return Ok(Some(NotReady::Rights(format!(
             "{} cannot yet read the password policies for groups and users, so it would not know their lockout limits. \
              Use \"Give it these rights\" below, then turn it on.",
             account.name
-        )));
+        ))));
     }
     Ok(None)
 }
@@ -368,6 +436,8 @@ mod tests {
             ssh_keys: true,
             changed_by: "admin".into(),
             changed_at: 5,
+            ldap_url: "ldaps://dc1.lab.test".into(),
+            skip_tls: true,
         };
         save(&pool, &s).await.unwrap();
         assert_eq!(load(&pool, 1).await, Some(s.clone()));
@@ -376,6 +446,27 @@ mod tests {
         assert_eq!(load(&pool, 1).await, Some(off));
         forget(&pool, 1).await;
         assert_eq!(load(&pool, 1).await, None);
+    }
+
+    #[test]
+    fn passwords_go_only_to_the_address_that_was_checked() {
+        let server = Server {
+            id: 3,
+            name: "LAB".into(),
+            ldap_url: "ldaps://dc1.lab.test".into(),
+            bind_dn: String::new(),
+            bind_password: String::new(),
+            skip_tls: false,
+        };
+        let s = Settings { ldap_url: "ldaps://dc1.lab.test".into(), ..Default::default() };
+        assert_eq!(s.not_serving(&server), None);
+        let moved = Server { ldap_url: "ldaps://evil.example".into(), ..server.clone() };
+        assert!(s.not_serving(&moved).unwrap().contains("address changed"));
+        let skip = Server { skip_tls: true, ..server.clone() };
+        assert!(s.not_serving(&skip).unwrap().contains("Skip TLS"));
+        let plain = Settings { ldap_url: "ldap://dc1.lab.test".into(), ..Default::default() };
+        assert!(plain.not_serving(&Server { ldap_url: "ldap://dc1.lab.test".into(), ..server.clone() }).unwrap().contains("ldap://"));
+        assert!(Settings::default().not_serving(&server).is_some(), "saved before the address was kept");
     }
 
     #[test]
