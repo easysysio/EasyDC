@@ -399,7 +399,8 @@ contents and permissions lists every file and folder affected, and the **SYSVOL 
 health check warns. Open the GPO and click **Repair permissions**. On each DC that holds the
 folder, EasyDC rewrites every access list in it that Windows refuses, marked revision 4, as
 Samba itself writes a list with object entries. Who has which rights does not change, and
-EasyDC reads each one back to check that the DC kept it. The repair is in the audit log, and
+EasyDC reads each one back to check that the DC kept it. If a DC does not let EasyDC open the
+folder, the repair says so, and if it stops half way you can run it again. It is in the audit log, and
 needs port 445 on each DC and an account that may change permissions in SYSVOL.
 
 `samba-tool ntacl sysvolreset` on each DC fixes it too, but resets the permissions of
@@ -884,8 +885,9 @@ it; to drop a rule you turned off or deleted, `sss_cache -R` is enough. See
 **Where else rules show.** A user's panel has a **Sudo** tab with the rules that reach them,
 and how: naming them, through a group (nested groups and the primary group, such as Domain
 Users, count), or ALL. A group's panel lists the rules that name it or a group it is in, and a
-computer's panel the rules that name it or ALL. Rules that name hosts by address, network or
-netgroup are not matched to a computer; the panel says how many there are. When a disabled user
+computer's panel the rules that name it or ALL. EasyDC cannot match rules that name
+hosts by address, network, netgroup or a pattern such as `web*`, or people by number or netgroup;
+the panel says how many there are, because they may apply too. When a disabled user
 still has rules, the tab says how long servers may let them use them.
 
 **What else to know**
@@ -896,6 +898,13 @@ still has rules, the tab says how long servers may let them use them.
 - **Rules keep working while every DC is down.** SSSD keeps them, and `sss_cache -R` does not
   throw them away.
 - A rule's name cannot be changed. Make a new rule and delete the old one.
+- **Rules made with another tool** can use forms EasyDC does not offer, such as `!user`, `#uid`,
+  `+netgroup` or `web*`. When you edit such a rule, the values it already had stay as they are;
+  only new ones are checked.
+- **`defaults` is not a rule.** sudo adds the options of an entry with that name to every rule on
+  every server. The page shows it as **Options for every server**, and EasyDC does not change or
+  delete it. If its options have `!authenticate`, a rule with the option `authenticate` still asks
+  for a password.
 - **A rule cannot name an OU.** sudo knows users, groups and servers, not OUs. For the people in an
   OU, put them in a group and name the group. Servers are named one by one, or by network; a
   group of computers is not something sudo can match either.

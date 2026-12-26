@@ -139,6 +139,44 @@ pub async fn save(pool: &SqlitePool, s: &Settings) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// `dn` after `old` became `new`, when it is `old` or in it.
+fn moved(dn: &str, old: &str, new: &str) -> Option<String> {
+    if dn.eq_ignore_ascii_case(old) {
+        return Some(new.to_string());
+    }
+    let at = dn.len().checked_sub(old.len() + 1)?;
+    let (inside, rest) = (dn.get(..at)?, dn.get(at..)?);
+    let parent = rest.strip_prefix(',')?;
+    (parent.eq_ignore_ascii_case(old) && !inside.ends_with('\\')).then(|| format!("{inside},{new}"))
+}
+
+/// EasyDC renamed or moved `old` to `new`: the chosen OUs and self-service's
+/// account are saved as DNs, which change with it. Without this, everyone in
+/// a renamed OU would be turned away.
+pub async fn follow(pool: &SqlitePool, conn: &mut ldap3::Ldap, server_id: i64, old: &str, new: &str) {
+    let Some(s) = load(pool, server_id).await else { return };
+    if !s.ous.iter().chain([&s.bind_dn]).any(|dn| moved(dn, old, new).is_some()) {
+        return;
+    }
+    // As the DC writes it, which is what users' DNs are compared with.
+    let read = conn.with_timeout(OP_TIMEOUT).search(new, Scope::Base, "(objectClass=*)", vec!["1.1"]).await;
+    let new = match read.map(|r| r.0.into_iter().next().map(SearchEntry::construct)) {
+        Ok(Some(e)) => e.dn,
+        _ => new.to_string(),
+    };
+    let now = |dn: &String| moved(dn, old, &new).unwrap_or_else(|| dn.clone());
+    let ous: Vec<String> = s.ous.iter().map(now).collect();
+    let saved = sqlx::query("UPDATE self_service SET bind_dn = ?, ous = ? WHERE server_id = ?")
+        .bind(now(&s.bind_dn))
+        .bind(ous.join("\n"))
+        .bind(server_id)
+        .execute(pool)
+        .await;
+    if let Err(e) = saved {
+        tracing::warn!("self-service: its settings still name {old}, which is {new} now: {e}");
+    }
+}
+
 /// When the server is removed from EasyDC.
 pub async fn forget(pool: &SqlitePool, server_id: i64) {
     let _ = sqlx::query("DELETE FROM self_service WHERE server_id = ?").bind(server_id).execute(pool).await;
@@ -155,8 +193,17 @@ pub struct Account {
     pub disabled: bool,
 }
 
-/// The user named by a DN, a user principal name, or an account name with
-/// or without its domain (`LAB\name`).
+/// For `name@domain`, the name, when the domain is this one, by its DNS name
+/// or its short one: AD takes that for an account with no user principal
+/// name too, such as Samba's built-in Administrator.
+fn implicit_name<'a>(text: &'a str, base_dn: &str) -> Option<&'a str> {
+    let (name, domain) = text.rsplit_once('@')?;
+    (!name.is_empty() && (!domain.contains('.') || domain.eq_ignore_ascii_case(&ldap::base_dn_to_domain(base_dn)))).then_some(name)
+}
+
+/// The user named by a DN, a user principal name, `name@domain`, or an
+/// account name with or without its domain (`LAB\name`). None when there is
+/// no such user; a search that failed is an error.
 pub async fn find_account(conn: &mut ldap3::Ldap, base_dn: &str, text: &str) -> LdapResult<Option<Account>> {
     let text = text.trim();
     if text.is_empty() {
@@ -168,21 +215,43 @@ pub async fn find_account(conn: &mut ldap3::Ldap, base_dn: &str, text: &str) -> 
     } else {
         let name = text.rsplit_once('\\').map_or(text, |(_, n)| n);
         let t = ldap_escape(name);
-        (base_dn, Scope::Subtree, format!("(&{users}(|(sAMAccountName={t})(userPrincipalName={t})))"))
+        let also = implicit_name(name, base_dn).map(|n| format!("(sAMAccountName={})", ldap_escape(n))).unwrap_or_default();
+        (base_dn, Scope::Subtree, format!("(&{users}(|(sAMAccountName={t})(userPrincipalName={t}){also}))"))
     };
     let found = conn
         .with_timeout(OP_TIMEOUT)
-        .search(base, scope, &filter, vec!["sAMAccountName", "objectSid", "userAccountControl"])
+        .search(base, scope, &filter, vec!["sAMAccountName", "userPrincipalName", "objectSid", "userAccountControl"])
         .await
         .map_err(ldap::ldap_err)?;
-    // A DN that is not there is "no such object", not an error to show.
-    let Ok((entries, _)) = found.success() else { return Ok(None) };
-    Ok(entries.into_iter().next().map(SearchEntry::construct).and_then(|e| {
+    // A DN that is not there is "no such object" (32), and text that only
+    // looks like one is "invalid DN" (34): not errors to show.
+    if matches!(found.1.rc, 32 | 34) {
+        return Ok(None);
+    }
+    let (entries, _) = found.success().map_err(ldap::ldap_err)?;
+    let mut entries: Vec<SearchEntry> = entries.into_iter().map(SearchEntry::construct).collect();
+    // A user principal name is that account's, whatever another is called.
+    if let Some(i) = entries.iter().position(|e| text.contains('@') && ldap::attr(e, "userPrincipalName").eq_ignore_ascii_case(text)) {
+        entries.swap(0, i);
+    }
+    Ok(entries.into_iter().next().and_then(|e| {
         let sid = e.bin_attrs.get("objectSid").and_then(|v| v.first()).cloned()
             .or_else(|| e.attrs.get("objectSid").and_then(|v| v.first()).map(|s| s.as_bytes().to_vec()))?;
         let uac: i64 = ldap::attr(&e, "userAccountControl").parse().unwrap_or(0);
         Some(Account { name: ldap::attr(&e, "sAMAccountName"), disabled: uac & 0x2 != 0, sid, dn: e.dn })
     }))
+}
+
+/// The account EasyDC itself signs in with, which self-service must never
+/// touch. Not finding it is an error: it cannot be told from the others then.
+pub async fn own_account(conn: &mut ldap3::Ldap, base_dn: &str, server: &Server) -> LdapResult<Account> {
+    find_account(conn, base_dn, &server.bind_dn).await?.ok_or_else(|| {
+        format!(
+            "EasyDC could not find the account it signs in with, {}, in the domain, so self-service could not keep people out of it. \
+             Write that account as its DN, with the Edit button on this server's card on the Servers page.",
+            server.bind_dn.trim()
+        )
+    })
 }
 
 /// The account and its groups' SIDs, which rights may be given to.
@@ -260,9 +329,8 @@ pub async fn check(conn: &mut ldap::Conn, base_dn: &str, server: &Server, saved:
     let account = find_account(conn, base_dn, &c.account)
         .await?
         .ok_or_else(|| format!("There is no user {} in the domain.", c.account.trim()))?;
-    if let Some(main) = find_account(conn, base_dn, &server.bind_dn).await?
-        && main.dn.eq_ignore_ascii_case(&account.dn)
-    {
+    let main = own_account(conn, base_dn, server).await?;
+    if main.dn.eq_ignore_ascii_case(&account.dn) {
         return Err(format!(
             "EasyDC itself signs in as {}. Self-service needs an account of its own, with only the rights it needs.",
             account.name
@@ -418,6 +486,67 @@ pub async fn missing_rights(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings,
     Ok(Missing { ous: missing, policies })
 }
 
+/// The settings without the chosen OUs that are no longer there, and those:
+/// renamed or deleted outside EasyDC. `places` is what [`places`] found.
+pub fn still_there(s: &Settings, places: &[ldap::LdapOuNode]) -> (Settings, Vec<String>) {
+    let (ous, gone) = s.ous.iter().cloned().partition(|ou| places.iter().any(|p| p.dn.eq_ignore_ascii_case(ou)));
+    (Settings { ous, ..s.clone() }, gone)
+}
+
+/// A right self-service's account was given and no longer needs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Unneeded {
+    pub place: String,
+    #[serde(skip)]
+    pub task: &'static str,
+    /// "change phone, mobile and office", for the page.
+    pub may: &'static str,
+}
+
+/// Whether the settings still need a task on a place. An OU inside a chosen
+/// one has the same users in it, so a right set there is not too much.
+fn needs(s: &Settings, place: &str, task: &str) -> bool {
+    let chosen = s.ous.iter().any(|ou| ou.eq_ignore_ascii_case(place)) || s.covers(place);
+    match task {
+        SELF_SERVICE_KEYS => chosen && s.ssh_keys,
+        SELF_SERVICE_POLICIES => !s.ous.is_empty(),
+        _ => chosen,
+    }
+}
+
+/// The rights given to the account itself that the saved settings do not
+/// need: on an OU no longer ticked, or for SSH keys no longer allowed.
+pub async fn unneeded_rights(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings, account: &Account) -> LdapResult<Vec<Unneeded>> {
+    let given = delegation::self_service_rights(conn, base_dn, &account.sid).await?;
+    Ok(given
+        .into_iter()
+        .filter(|(place, task)| !needs(s, place, task))
+        .map(|(place, task)| Unneeded {
+            place,
+            task,
+            may: match task {
+                SELF_SERVICE_KEYS => "change users' SSH keys",
+                SELF_SERVICE_POLICIES => "read the password policies for groups and users",
+                _ => "change users' phone, mobile and office",
+            },
+        })
+        .collect())
+}
+
+/// Take those rights away again. Returns what was taken, as "right on place".
+pub async fn revoke_unneeded(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings, account: &Account) -> LdapResult<Vec<String>> {
+    let mut taken = Vec::new();
+    for u in unneeded_rights(conn, base_dn, s, account).await? {
+        match delegation::revoke_task_from_account(conn, &u.place, &account.sid, u.task).await {
+            Ok(true) => taken.push(format!("{} on {}", u.may, u.place)),
+            Ok(false) => {}
+            Err(e) if taken.is_empty() => return Err(e),
+            Err(e) => return Err(format!("Only part of the rights were taken away ({}): {e}", taken.join("; "))),
+        }
+    }
+    Ok(taken)
+}
+
 /// Give the account self-service's tasks on each OU it lacks them on, and
 /// the right to read the password policies. Returns the places changed.
 pub async fn grant(conn: &mut ldap3::Ldap, base_dn: &str, s: &Settings, account: &Account) -> LdapResult<Vec<String>> {
@@ -500,6 +629,47 @@ mod tests {
         let plain = Settings { ldap_url: "ldap://dc1.lab.test".into(), ..Default::default() };
         assert!(plain.not_serving(&Server { ldap_url: "ldap://dc1.lab.test".into(), ..server.clone() }).unwrap().contains("ldap://"));
         assert!(Settings::default().not_serving(&server).is_some(), "saved before the address was kept");
+    }
+
+    #[test]
+    fn a_name_at_this_domain_is_an_account_name_too() {
+        let base = "DC=lab,DC=test";
+        assert_eq!(implicit_name("administrator@LAB.test", base), Some("administrator"));
+        assert_eq!(implicit_name("administrator@LAB", base), Some("administrator"));
+        assert_eq!(implicit_name("ann@example.com", base), None, "only a stored user principal name can be that");
+        assert_eq!((implicit_name("ann", base), implicit_name("@lab.test", base)), (None, None));
+    }
+
+    #[test]
+    fn a_dn_moves_with_what_it_is_in() {
+        let (old, new) = ("OU=Staff,DC=lab,DC=test", "OU=Employees,DC=lab,DC=test");
+        assert_eq!(moved("ou=staff,dc=lab,dc=test", old, new).as_deref(), Some(new));
+        assert_eq!(moved("OU=Sales,OU=Staff,DC=lab,DC=test", old, new).as_deref(), Some("OU=Sales,OU=Employees,DC=lab,DC=test"));
+        for other in ["OU=OtherStaff,DC=lab,DC=test", "DC=lab,DC=test", "OU=Lab,DC=lab,DC=test", r"CN=a\,OU=Staff,DC=lab,DC=test", ""] {
+            assert_eq!(moved(other, old, new), None, "{other}");
+        }
+        assert_eq!(moved("OU=é,OU=Staff,DC=lab,DC=test", old, new).as_deref(), Some("OU=é,OU=Employees,DC=lab,DC=test"));
+    }
+
+    #[test]
+    fn rights_are_needed_only_where_the_settings_say() {
+        let mut s = Settings { ous: vec!["OU=Staff,DC=lab,DC=test".into()], ssh_keys: true, ..Default::default() };
+        let (staff, below, users) = ("ou=staff,DC=lab,DC=test", "OU=Sales,OU=Staff,DC=lab,DC=test", "CN=Users,DC=lab,DC=test");
+        let pso = "CN=Password Settings Container,CN=System,DC=lab,DC=test";
+        assert!(needs(&s, staff, SELF_SERVICE_DETAILS) && needs(&s, below, SELF_SERVICE_KEYS) && needs(&s, pso, SELF_SERVICE_POLICIES));
+        assert!(!needs(&s, users, SELF_SERVICE_DETAILS) && !needs(&s, users, SELF_SERVICE_KEYS));
+        s.ssh_keys = false;
+        assert!(needs(&s, staff, SELF_SERVICE_DETAILS) && !needs(&s, staff, SELF_SERVICE_KEYS));
+        s.ous.clear();
+        assert!(!needs(&s, pso, SELF_SERVICE_POLICIES) && !needs(&s, staff, SELF_SERVICE_DETAILS));
+    }
+
+    #[test]
+    fn an_ou_that_is_gone_is_told_from_the_others() {
+        let node = |dn: &str| ldap::LdapOuNode { dn: dn.into(), name: String::new(), description: String::new(), depth: 0 };
+        let s = Settings { ous: vec!["OU=Staff,DC=lab,DC=test".into(), "OU=Old,DC=lab,DC=test".into()], ..Default::default() };
+        let (here, gone) = still_there(&s, &[node("ou=staff,DC=lab,DC=test")]);
+        assert_eq!((here.ous, gone), (vec!["OU=Staff,DC=lab,DC=test".to_string()], vec!["OU=Old,DC=lab,DC=test".to_string()]));
     }
 
     #[test]

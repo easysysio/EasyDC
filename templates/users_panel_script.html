@@ -321,7 +321,7 @@
     let user = null;
     function load() {
         const url = userActions.dataset.base.replace(/users\/$/, '') + 'sudo/reach?user=' + encodeURIComponent(user);
-        EasySudo.load(section, url, { none: 'No sudo rule reaches this user.' });
+        EasySudo.load(section, url, { none: 'No sudo rule reaches this user.', odd: 'people by number or netgroup' });
     }
     modal.addEventListener('easydc:open', function (event) {
         user = event.detail.dataset.user;

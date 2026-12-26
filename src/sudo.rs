@@ -21,6 +21,7 @@
 use ldap3::{Mod, Scope, SearchEntry};
 use serde::Serialize;
 use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 
 use crate::{
     health::{attr_ci, attrs_ci, civil_from_days, days_from_civil, read_one, search},
@@ -42,6 +43,9 @@ pub const ATTRIBUTES: [&str; 10] = [
     "sudoNotAfter",
     "sudoOrder",
 ];
+/// The name of the entry whose options sudo applies to every rule on every
+/// server. It is not a rule: it names no one, by design.
+pub const DEFAULTS: &str = "defaults";
 /// The OU EasyDC keeps rules in, under the domain, as sudo's docs name it.
 pub const OU: &str = "SUDOers";
 /// sudoRole's schemaIDGUID, dff80949-6769-4f67-ae91-b761dfe80ddf, as stored.
@@ -169,6 +173,8 @@ pub enum State {
     Active,
     /// No users: it grants nothing, and can be deleted once clients have seen that.
     TurnedOff,
+    /// Not a rule: sudo's own `cn=defaults`, options for every server.
+    Defaults,
     Ended,
     NotYet,
 }
@@ -182,7 +188,7 @@ pub struct Rule {
     pub users: Vec<String>,
     pub hosts: Vec<String>,
     pub commands: Vec<String>,
-    /// `sudoRunAsUser`, and the old `sudoRunAs`.
+    /// `sudoRunAsUser`, or the old `sudoRunAs` when that is not there.
     pub run_as_users: Vec<String>,
     pub run_as_groups: Vec<String>,
     /// Every option but `!authenticate`, which `no_password` says.
@@ -204,6 +210,13 @@ pub struct Rule {
     /// When it was last changed, for a rule turned off: whether clients have
     /// had time to see it.
     pub changed_unix: i64,
+}
+
+impl Rule {
+    /// Whether it is the entry with sudo's options for every server.
+    pub fn is_defaults(&self) -> bool {
+        self.name.eq_ignore_ascii_case(DEFAULTS)
+    }
 }
 
 /// `20261210000000.0Z`, `20261210000000Z` and the like, as seconds since 1970, UTC.
@@ -259,11 +272,18 @@ fn read_rule(e: &SearchEntry, base_dn: &str, domain_computers: Option<&[u8]>, no
     let no_password = options.iter().any(|o| o == "!authenticate");
     options.retain(|o| o != "!authenticate");
     let mut run_as_users = all("sudoRunAsUser");
-    run_as_users.extend(all("sudoRunAs"));
+    // sudo reads the old form only without the new one. Both together, saved
+    // as the new one, would let people run commands as more users.
+    if run_as_users.is_empty() {
+        run_as_users = all("sudoRunAs");
+    }
     let before = parse_time(&attr_ci(e, "sudoNotBefore"));
     let after = parse_time(&attr_ci(e, "sudoNotAfter"));
     let users = all("sudoUser");
-    let state = if users.is_empty() {
+    let name = attr_ci(e, "cn");
+    let state = if users.is_empty() && name.eq_ignore_ascii_case(DEFAULTS) {
+        State::Defaults
+    } else if users.is_empty() {
         State::TurnedOff
     } else if after.is_some_and(|t| t <= now) {
         State::Ended
@@ -278,7 +298,7 @@ fn read_rule(e: &SearchEntry, base_dn: &str, domain_computers: Option<&[u8]>, no
         .map(|d| d.entries().iter().any(|x| lets_computers_read(x, domain_computers, false)));
     Rule {
         dn: e.dn.clone(),
-        name: attr_ci(e, "cn"),
+        name,
         description: attr_ci(e, "description"),
         users,
         hosts: all("sudoHost"),
@@ -483,8 +503,9 @@ fn plain(value: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn too_many(values: &[String], what: &str) -> Result<(), String> {
-    if values.len() > MAX_VALUES {
+/// `had`: how many the rule had before, which it may keep.
+fn too_many(values: &[String], had: usize, what: &str) -> Result<(), String> {
+    if values.len() > MAX_VALUES.max(had) {
         return Err(format!("A rule can have at most {MAX_VALUES} {what}."));
     }
     Ok(())
@@ -514,11 +535,10 @@ fn user_value(value: &str) -> Result<String, String> {
 }
 
 fn host_ok(host: &str) -> bool {
-    let ip = host.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/'));
     let name = host.split('.').all(|label| {
         !label.is_empty() && label.len() <= 63 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !label.starts_with('-')
     });
-    host.len() <= 253 && (ip || name)
+    host.len() <= 253 && (name || is_address(host))
 }
 
 /// `ALL`, a host name, or an address or network.
@@ -600,27 +620,43 @@ pub fn check_name(name: &str) -> Result<String, String> {
     if name.chars().count() > MAX_NAME {
         return Err(format!("A rule's name can be at most {MAX_NAME} characters."));
     }
+    if name.eq_ignore_ascii_case(DEFAULTS) {
+        return Err("sudo applies the options of an entry named \"defaults\" to every rule on every server. Give the rule another name.".to_string());
+    }
     if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')) {
         return Err("A rule's name can have letters, digits, spaces, dots, dashes and underscores.".to_string());
     }
     Ok(name.to_string())
 }
 
+/// [`check_edit`] for a new rule.
+#[cfg(test)]
+pub fn check(input: &Input) -> Result<Checked, String> {
+    check_edit(input, None)
+}
+
 /// Check what was typed, and tidy it. A rule needs at least one user, one host
 /// and one command; without users it is a rule turned off.
-pub fn check(input: &Input) -> Result<Checked, String> {
-    let each = |text: &str, f: fn(&str) -> Result<String, String>, what: &str| -> Result<Vec<String>, String> {
-        let values: Vec<String> = lines(text).iter().map(|v| f(v)).collect::<Result<_, _>>()?;
-        too_many(&values, what)?;
+///
+/// When the rule is edited, `before` is what it was: a value it already had
+/// may stay, even in a form EasyDC does not take for a new one. sudo knows
+/// more forms, such as `#uid`, `+netgroup` and `web*`, and a rule made with
+/// another tool may use them.
+pub fn check_edit(input: &Input, before: Option<&Rule>) -> Result<Checked, String> {
+    let had = |of: fn(&Rule) -> &Vec<String>| before.map(of).map_or(&[][..], Vec::as_slice);
+    let each = |text: &str, f: fn(&str) -> Result<String, String>, had: &[String], what: &str| -> Result<Vec<String>, String> {
+        let keep = |v: &String| f(v).or_else(|why| had.iter().find(|h| h.trim() == v).cloned().ok_or(why));
+        let values: Vec<String> = lines(text).iter().map(keep).collect::<Result<_, _>>()?;
+        too_many(&values, had.len(), what)?;
         let mut seen = HashSet::new();
         Ok(values.into_iter().filter(|v| seen.insert(v.clone())).collect())
     };
     let name = check_name(&input.name)?;
     let description = input.description.trim().to_string();
     plain(&description, "The description")?;
-    let users = each(&input.users, user_value, "users and groups")?;
-    let hosts = each(&input.hosts, host_value, "hosts")?;
-    let commands = each(&input.commands, command_value, "commands")?;
+    let users = each(&input.users, user_value, had(|r| &r.users), "users and groups")?;
+    let hosts = each(&input.hosts, host_value, had(|r| &r.hosts), "hosts")?;
+    let commands = each(&input.commands, command_value, had(|r| &r.commands), "commands")?;
     if users.is_empty() {
         return Err("Name at least one user or group the rule is for, or ALL.".to_string());
     }
@@ -630,14 +666,17 @@ pub fn check(input: &Input) -> Result<Checked, String> {
     if commands.is_empty() {
         return Err("Name at least one command, or ALL.".to_string());
     }
-    let mut options = each(&input.options, option_value, "options")?;
-    options.retain(|o| o != "!authenticate" && o != "authenticate");
+    let mut options = each(&input.options, option_value, had(|r| &r.options), "options")?;
+    // The checkbox says whether there is `!authenticate`. `authenticate` is
+    // an option of its own: it has this rule ask for a password when sudo's
+    // defaults say not to, so it goes only when the box is ticked.
+    options.retain(|o| o != "!authenticate" && !(input.no_password && o == "authenticate"));
     if input.no_password {
         options.insert(0, "!authenticate".to_string());
     }
     let order = match input.order.trim() {
         "" => None,
-        n => Some(n.parse::<i64>().ok().filter(|n| (0..=1_000_000).contains(n)).ok_or("The order is a whole number from 0 to 1000000.")?),
+        n => Some(n.parse::<i64>().ok().filter(|n| (0..=1_000_000).contains(n) || before.is_some_and(|b| b.order == Some(*n))).ok_or("The order is a whole number from 0 to 1000000.")?),
     };
     let time = |text: &str, what: &str| -> Result<Option<i64>, String> {
         match text.trim() {
@@ -658,8 +697,8 @@ pub fn check(input: &Input) -> Result<Checked, String> {
         users,
         hosts,
         commands,
-        run_as_users: each(&input.run_as_users, run_as_user_value, "users to run as")?,
-        run_as_groups: each(&input.run_as_groups, run_as_group_value, "groups to run as")?,
+        run_as_users: each(&input.run_as_users, run_as_user_value, had(|r| &r.run_as_users), "users to run as")?,
+        run_as_groups: each(&input.run_as_groups, run_as_group_value, had(|r| &r.run_as_groups), "groups to run as")?,
         options,
         order,
         not_before,
@@ -693,8 +732,35 @@ async fn computer(conn: &mut ldap3::Ldap, base_dn: &str, host: &str) -> LdapResu
     }))
 }
 
+/// An address, or a network as `10.0.0.0/8` or `10.0.0.0/255.0.0.0`. Not told
+/// by its characters: `db1.fab.ad` has only those of an IPv6 address.
 fn is_address(host: &str) -> bool {
-    host.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/')) && host.chars().any(|c| matches!(c, '.' | ':')) && !host.chars().any(|c| c.is_ascii_alphabetic() && !c.is_ascii_hexdigit())
+    let (addr, mask) = host.split_once('/').map_or((host, None), |(a, m)| (a, Some(m)));
+    match (addr.parse::<IpAddr>(), mask) {
+        (Err(_), _) => false,
+        (Ok(_), None) => true,
+        (Ok(IpAddr::V4(_)), Some(m)) => m.parse::<u8>().is_ok_and(|b| b <= 32) || m.parse::<Ipv4Addr>().is_ok(),
+        (Ok(IpAddr::V6(_)), Some(m)) => m.parse::<u8>().is_ok_and(|b| b <= 128),
+    }
+}
+
+/// A host sudo matches in a way EasyDC does not follow: an address, a
+/// network, a netgroup or a pattern such as `web*`.
+fn is_odd_host(host: &str) -> bool {
+    let h = host.trim_start_matches('!').trim();
+    h.starts_with('+') || h.contains(['*', '?', '[']) || is_address(h)
+}
+
+/// A user or group sudo matches in a way EasyDC does not follow: by its
+/// number, `#uid` or `%#gid`, or in a netgroup.
+fn is_odd_user(user: &str) -> bool {
+    user.trim_start_matches('!').trim().starts_with(['#', '+']) || is_odd_group(user)
+}
+
+/// The same for a value that can be about a group's members.
+fn is_odd_group(user: &str) -> bool {
+    let u = user.trim_start_matches('!').trim();
+    ["+", "%#", "%:#"].iter().any(|p| u.starts_with(p))
 }
 
 /// Each host that is a computer in the domain, by both its names, since sudo
@@ -704,13 +770,15 @@ pub async fn resolve_hosts(conn: &mut ldap3::Ldap, base_dn: &str, hosts: &[Strin
     let mut out: Vec<String> = Vec::new();
     let mut unknown = Vec::new();
     for host in hosts {
-        let names = if host == "ALL" || is_address(host) { None } else { computer(conn, base_dn, host).await? };
-        match names {
+        // Written as it is: one left out with `!`, or not a computer's name.
+        if host == "ALL" || host.starts_with('!') || is_odd_host(host) {
+            out.push(host.clone());
+            continue;
+        }
+        match computer(conn, base_dn, host).await? {
             Some(names) => out.extend(names),
             None => {
-                if host != "ALL" && !is_address(host) {
-                    unknown.push(host.clone());
-                }
+                unknown.push(host.clone());
                 out.push(host.clone());
             }
         }
@@ -860,13 +928,10 @@ pub fn host_via(hosts: &[String], names: &[String]) -> Option<String> {
     }
 }
 
-/// Whether a rule has a host sudo matches in a way EasyDC does not follow:
-/// an address, a network or a netgroup.
-fn odd_host(hosts: &[String]) -> bool {
-    hosts.iter().any(|h| {
-        let h = h.trim_start_matches('!');
-        h.starts_with('+') || is_address(h)
-    })
+/// How many rules have a value EasyDC does not follow, and are not known to
+/// reach whoever is asked about: they may.
+fn may_reach(rules: &[Rule], odd: impl Fn(&Rule) -> bool, reaches: impl Fn(&Rule) -> bool) -> usize {
+    rules.iter().filter(|r| odd(r) && !reaches(r)).count()
 }
 
 /// The rules that reach someone, something, and what EasyDC could not follow.
@@ -875,7 +940,9 @@ pub struct Reaching {
     pub rules: Vec<Reach>,
     /// For a user: whether the account is disabled, which SSSD sees late.
     pub disabled: bool,
-    /// For a computer: rules with an address, network or netgroup, not matched.
+    /// Rules that may reach it too, by a value EasyDC does not follow: for a
+    /// computer an address, network, netgroup or pattern; for a user or a
+    /// group a number or netgroup.
     pub not_matched: usize,
 }
 
@@ -907,7 +974,7 @@ pub async fn reaching_user(conn: &mut ldap3::Ldap, base_dn: &str, username: &str
     Ok(Reaching {
         rules: rules.iter().filter_map(|r| user_via(&r.users, &name, &groups).map(|v| reach(r, v))).collect(),
         disabled: attr_ci(user, "userAccountControl").parse::<u32>().is_ok_and(|u| u & 2 != 0),
-        not_matched: 0,
+        not_matched: may_reach(&rules, |r| r.users.iter().any(|u| is_odd_user(u)), |r| user_via(&r.users, &name, &groups).is_some()),
     })
 }
 
@@ -920,7 +987,8 @@ pub async fn reaching_group(conn: &mut ldap3::Ldap, base_dn: &str, group: &str, 
     let rules = list(conn, base_dn, now).await?;
     Ok(Reaching {
         rules: rules.iter().filter_map(|r| group_via(&r.users, &name, &parents).map(|v| reach(r, v))).collect(),
-        ..Default::default()
+        disabled: false,
+        not_matched: may_reach(&rules, |r| r.users.iter().any(|u| is_odd_group(u)), |r| group_via(&r.users, &name, &parents).is_some()),
     })
 }
 
@@ -929,7 +997,7 @@ pub async fn reaching_computer(conn: &mut ldap3::Ldap, base_dn: &str, computer_n
     let names = computer(conn, base_dn, &wanted).await?.ok_or_else(|| format!("There is no computer named {computer_name}."))?;
     let rules = list(conn, base_dn, now).await?;
     let matched: Vec<Reach> = rules.iter().filter_map(|r| host_via(&r.hosts, &names).map(|v| reach(r, v))).collect();
-    let not_matched = rules.iter().filter(|r| odd_host(&r.hosts) && host_via(&r.hosts, &names).is_none()).count();
+    let not_matched = may_reach(&rules, |r| r.hosts.iter().any(|h| is_odd_host(h)), |r| host_via(&r.hosts, &names).is_some());
     Ok(Reaching { rules: matched, disabled: false, not_matched })
 }
 
@@ -957,6 +1025,13 @@ pub fn names_in(rules: &[Rule]) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// The users and groups of one rule that the directory can answer for, as
+/// [`look_up`] takes them, before saving it. Those left out with `!`, by
+/// number or in a netgroup are not asked about.
+pub fn names_of(users: &[String]) -> Vec<String> {
+    users.iter().filter(|u| !is_odd_user(u)).map(|u| normal(u)).filter(|(negated, n)| !negated && !n.is_empty()).map(|(_, n)| n).collect()
 }
 
 pub async fn look_up(conn: &mut ldap3::Ldap, base_dn: &str, values: &[String]) -> LdapResult<Vec<Named>> {
@@ -1273,6 +1348,69 @@ mod tests {
         let c = check(&i).unwrap();
         assert_eq!((c.run_as_users, c.run_as_groups), (vec!["postgres".to_string(), "#1001".into(), "%dba".into()], vec!["docker".to_string()]));
         assert!(is_address("10.0.0.0/24") && is_address("fe80::1") && !is_address("web1") && !is_address("beef"));
+        assert!(is_address("10.0.0.0/255.0.0.0") && is_address("fd00::/8") && !is_address("10.0.0.0/33") && !is_address("10.0.0.0/"));
+        for name in ["db1.fab.ad", "cafe.de", "a.b"] {
+            assert!(!is_address(name), "{name} is a host's name, not an address");
+            assert_eq!(check(&input("ann", name, "ALL")).unwrap().hosts, [name]);
+        }
+        assert!(check(&input("ann", "10.0.0.0/33", "ALL")).is_err());
+    }
+
+    #[test]
+    fn a_password_asked_for_on_purpose_stays_asked_for() {
+        let mut i = input("ann", "ALL", "ALL");
+        i.options = "authenticate\nuse_pty".into();
+        assert_eq!(check(&i).unwrap().options, ["authenticate", "use_pty"], "it overrides !authenticate in sudo's defaults");
+        i.no_password = true;
+        assert_eq!(check(&i).unwrap().options, ["!authenticate", "use_pty"], "the box says the opposite");
+    }
+
+    #[test]
+    fn a_rule_keeps_what_another_tool_wrote_in_it() {
+        let mut before = rule(&["#10001", "%#100", "+admins", "!bob", "LAB\\ann"]);
+        before.hosts = v(&["web*", "+webservers", "!web9"]);
+        before.commands = v(&["sha224:0GomF8mNN3wlDt1HD9XldjJ3SNgpFdbjO1+NsQ== /bin/ls"]);
+        before.order = Some(2_000_000);
+        let mut i = input(&before.users.join("\n"), &before.hosts.join("\r\n"), &before.commands[0]);
+        i.order = "2000000".into();
+        i.description = "now with a description".into();
+        assert!(check(&i).is_err(), "not for a new rule");
+        let kept = check_edit(&i, Some(&before)).unwrap();
+        assert_eq!((&kept.users, &kept.hosts, &kept.commands, kept.order), (&before.users, &before.hosts, &before.commands, before.order));
+        assert_eq!(changes(&before, &kept), "description changed");
+        assert_eq!(names_of(&kept.users), ["ann"], "only a name is looked up");
+        i.hosts = "db*".into();
+        assert!(check_edit(&i, Some(&before)).unwrap_err().contains("db*"), "a new value is checked");
+    }
+
+    #[test]
+    fn rules_easydc_cannot_match_are_counted_and_not_left_out() {
+        let of = |users: &[&str]| Rule { users: v(users), ..rule(&[]) };
+        let rules = [of(&["#10001"]), of(&["%#100"]), of(&["+admins"]), of(&["bob"]), of(&["ann", "#7"])];
+        let ann = |r: &Rule| user_via(&r.users, "ann", &[]).is_some();
+        assert_eq!(may_reach(&rules, |r| r.users.iter().any(|u| is_odd_user(u)), ann), 3);
+        assert_eq!(may_reach(&rules, |r| r.users.iter().any(|u| is_odd_group(u)), |_| false), 2, "#uid is not about a group");
+        for h in ["10.0.0.0/8", "+webservers", "web*", "web[12]", "db?", "!10.0.0.1"] {
+            assert!(is_odd_host(h), "{h}");
+        }
+        assert!(!is_odd_host("web2") && !is_odd_host("ALL") && !is_odd_host("db1.fab.ad"));
+    }
+
+    #[test]
+    fn sudos_defaults_are_not_a_rule_turned_off() {
+        let entry = |attrs: &[(&str, &[&str])]| SearchEntry {
+            dn: "CN=defaults,OU=SUDOers,DC=lab,DC=test".into(),
+            attrs: attrs.iter().map(|(k, x)| (k.to_string(), v(x))).collect(),
+            bin_attrs: Default::default(),
+        };
+        let r = read_rule(&entry(&[("cn", &["Defaults"]), ("sudoOption", &["use_pty"])]), "DC=lab,DC=test", None, 0);
+        assert!(r.state == State::Defaults && r.is_defaults());
+        let mut i = input("ann", "ALL", "ALL");
+        i.name = "Defaults".into();
+        assert!(check(&i).unwrap_err().contains("every rule on every server"));
+        // The old sudoRunAs counts only without the new one, as in sudo.
+        let both = read_rule(&entry(&[("cn", &["web"]), ("sudoRunAsUser", &["www-data"]), ("sudoRunAs", &["ALL"])]), "DC=lab,DC=test", None, 0);
+        assert_eq!(both.run_as_users, ["www-data"]);
     }
 
     fn named(value: &str, found: bool, big: bool) -> Named {
@@ -1427,6 +1565,5 @@ mod tests {
         assert_eq!(host_via(&v(&["ALL"]), &names).as_deref(), Some("Every host (ALL)"));
         assert_eq!(host_via(&v(&["ALL", "!web1"]), &names), None);
         assert_eq!(host_via(&v(&["web2", "10.0.0.0/8"]), &names), None);
-        assert!(odd_host(&v(&["10.0.0.0/8"])) && odd_host(&v(&["+webservers"])) && !odd_host(&v(&["web2", "ALL"])));
     }
 }

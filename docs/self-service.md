@@ -54,8 +54,12 @@ user objects in the chosen OUs, the second on the *Password Settings Container*,
 admins may read a policy's settings otherwise. Without it, self-service would not know a
 lockout limit set for a group. The [Delegation](managing.md#delegation) page shows the
 rights on the OUs afterwards as *Self-service: phone, mobile and office* and
-*Self-service: SSH keys*. It lists OUs only: to take away rights given on *Users*, use the
-container's **Security** tab in Active Directory Users and Computers, or delete the account.
+*Self-service: SSH keys*. It lists OUs only.
+
+When you untick an OU, *Users* or SSH keys, the account keeps the rights it was given there. The
+page then lists what it no longer needs and offers **Take these rights away**. If you choose
+another account, take the old one's rights away first, or delete it.
+
 Changing a password with the current one needs no right of its
 own. Then tick **Turn self-service on for this domain** and save again. Once it is on, a
 change that needs rights the account lacks, such as another OU, is saved and stays on: the
@@ -67,6 +71,9 @@ could not try any password without locking the account. SSH keys need the `sshPu
 attribute from EasyDC's own schema file: one that came from another file has another
 identifier, and EasyDC cannot give the right to change it.
 
+If you rename an OU in EasyDC, or move the account, self-service follows. If it was renamed or
+moved with another tool, the page says that the OU is gone: tick it under its new name and save.
+
 The page shows the address to give people, such as `https://easydc.example.com:4000/`.
 
 EasyDC's own sign-in page then links to it too, unless EasyDC is behind a reverse proxy,
@@ -76,7 +83,8 @@ where it cannot know self-service's address.
     Admin accounts (the built-in Administrator, and members of *Domain Admins*,
     *Administrators*, *Account Operators* and the domain's other admin and operator groups,
     directly or through another group), disabled and expired accounts, krbtgt, and the
-    accounts EasyDC and self-service sign in with. Their passwords are never tried: they get
+    accounts EasyDC and self-service sign in with. If the account EasyDC signs in with cannot be
+    found in the domain, self-service lets nobody in, and EasyDC's log says so. Their passwords are never tried: they get
     the same message as a wrong password.
 
 **Admin accounts, if you must.** Tick **Admin accounts … may use it too** to let them sign
@@ -106,7 +114,7 @@ Self-service page shows.
 and port people typed. Give people the proxy's address. Have the proxy send
 `X-Forwarded-For` too, and set `EASYDC_TRUSTED_PROXIES` to its address, or a network such as
 `172.16.0.0/12` for a proxy in another container: self-service then counts wrong passwords
-by each person's address. Without it, everyone seems to come from the proxy, and 30 wrong
+by each person's address, with or without a port after it. Without it, everyone seems to come from the proxy, and 30 wrong
 passwords from anyone in 15 minutes pause everyone. A proxy on the same machine is always
 trusted. Rootless containers, whose network makes every connection come from one address,
 have the same problem, with no proxy to fix it: publish the port from a rootful container or
@@ -143,7 +151,8 @@ policy cannot be read, it does not try the password at all, and EasyDC's log say
 for one account go one at a time, each reading the DC's count afresh, so many sent at once
 cannot lock it either. It keeps its own count too, per account and per address, and on a
 domain without a lockout limit it pauses an account after 5 wrong passwords in 15 minutes.
-Whoever is paused is told how long to wait. Times the DC wrote are given 5 minutes more, in
+Whoever is paused is told how long to wait, and can go on at once when the help desk resets
+their password or unlocks them in EasyDC. Times the DC wrote are given 5 minutes more, in
 case its clock is behind EasyDC's.
 
 **Nothing to learn.** A wrong password, a name that does not exist, a locked account and an
@@ -163,13 +172,12 @@ also has the 5 minutes more.
 `selfservice.password`, `selfservice.details` with the fields changed,
 `selfservice.ssh_key_add` and `selfservice.ssh_key_remove` with the key's fingerprint.
 Passwords and keys are never written down. So are the admin's changes to the settings,
-`selfservice.settings` and `selfservice.grant`.
+`selfservice.settings`, `selfservice.grant` and `selfservice.revoke`.
 
 ## Turning it off
 
 Untick **Turn self-service on for this domain** and save. Everyone signed in to it for that
 domain is signed out at once. Turning it off always works, even if the domain cannot be
 reached or its account is no longer safe to use; other changes made in the same save are
-then not kept. The rights given to its account stay until you remove them on
-the [Delegation](managing.md#delegation) page; the right to read the password policies is
-on the *Password Settings Container*, under *System*.
+then not kept. The rights given to its account stay. To remove them, untick every OU too, save,
+and click **Take these rights away**.

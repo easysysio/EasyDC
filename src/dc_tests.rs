@@ -587,6 +587,14 @@ async fn a_sudo_rule_from_start_to_end() {
             check!(sorted(&found.commands) == ["/usr/bin/ID", "/usr/bin/id"], "commands {:?}", found.commands);
             check!(sudo::list(conn, base_dn, now).await?.iter().any(|r| r.dn == dn), "the rule is listed");
 
+            // A value EasyDC does not match to anyone is counted, not left out.
+            let known = sudo::reaching_user(conn, base_dn, "Administrator", now).await?.not_matched;
+            let mut by_number = rule.clone();
+            by_number.users = vec!["#10001".into()];
+            sudo::update(conn, &dn, &by_number).await?;
+            let reaching = sudo::reaching_user(conn, base_dn, "Administrator", now).await?;
+            check!(reaching.not_matched == known + 1, "a rule for #10001: {} not matched, {known} before", reaching.not_matched);
+
             // Samba takes Active Directory's form of a time, and the rule reads as ended.
             rule.not_after = Some(now - 3600);
             sudo::update(conn, &dn, &rule).await?;

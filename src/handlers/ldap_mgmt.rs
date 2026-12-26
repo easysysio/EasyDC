@@ -13,6 +13,7 @@ use crate::{
     auth::{wants_json, CurrentUser},
     db, ldap,
     models::Server,
+    selfservice::{directory, settings},
     AppState,
 };
 
@@ -577,7 +578,7 @@ async fn run_bulk_computers(
         let r = match guard.check_account(&mut conn, &base_dn, &format!("{name}$")).await {
             Err(e) => Err(e),
             Ok(()) => match action {
-                "move" => ldap::move_computer(&mut conn, &base_dn, name, target).await,
+                "move" => ldap::move_computer(&mut conn, &base_dn, name, target).await.map(|_| ()),
                 _ => ldap::set_computer_enabled(&mut conn, &base_dn, name, action == "enable").await,
             },
         };
@@ -700,7 +701,9 @@ pub async fn ou_rename(
 
     let result: Result<(), String> = async {
         let (mut conn, _) = ldap::open(&server).await?;
-        ldap::rename_ou(&mut conn, &form.ou_dn, &form.new_name).await
+        let now = ldap::rename_ou(&mut conn, &form.ou_dn, &form.new_name).await?;
+        settings::follow(&state.db, &mut conn, id, &form.ou_dn, &now).await;
+        Ok(())
     }
     .await;
     let target = format!("{} → {}", form.ou_dn, form.new_name);
@@ -772,13 +775,15 @@ pub async fn ou_move_object(
             return Err(reason);
         }
         Guard::new(&mut conn, &base_dn).await?.check(&mut conn, &dn).await?;
-        match kind {
+        let now = match kind {
             // A domain controller stays where it is.
             ldap::ObjectKind::Computer => {
                 ldap::move_computer(&mut conn, &base_dn, &form.sam_account, &form.target_ou_dn).await
             }
             _ => ldap::move_object_to_ou(&mut conn, &base_dn, &dn, &form.target_ou_dn).await,
-        }
+        }?;
+        settings::follow(&state.db, &mut conn, id, &dn, &now).await;
+        Ok(())
     }
     .await;
     db::log_action(&state.db, &actor, "ou.move_object", &target, Some(id), &result).await;
@@ -2130,7 +2135,13 @@ pub async fn reset_password(
         let user = ldap::find_user_for_change(&mut conn, &base_dn, &username, &server.bind_dn).await?;
         refuse_bind_reset(user.is_bind, &username)?;
         Guard::new(&mut conn, &base_dn).await?.check(&mut conn, &user.dn).await?;
-        ldap::reset_password(&mut conn, &user.dn, &form.password, force_change).await
+        ldap::reset_password(&mut conn, &user.dn, &form.password, force_change).await?;
+        // The password is changed: a count that stays is only logged.
+        if let Err(e) = ldap::clear_wrong_passwords(&mut conn, &user.dn).await {
+            tracing::warn!("the DC's count of wrong passwords for {username} was not cleared: {e}");
+        }
+        directory::forget_wrong_passwords(&mut conn, id, &user.dn).await;
+        Ok(())
     }
     .await;
     db::log_action(&state.db, &actor, "user.reset_password", &username, Some(id), &result).await;
@@ -2362,7 +2373,7 @@ async fn run_bulk(state: &AppState, actor: &str, server: &Server, form: &BulkFor
             let guard = Guard::new(&mut conn, &base_dn).await?;
             let mut results = Vec::with_capacity(names.len());
             for name in &names {
-                results.push(bulk_one(&mut conn, &base_dn, &server.bind_dn, &guard, action, name, target).await);
+                results.push(bulk_one(state, &mut conn, &base_dn, server, &guard, action, name, target).await);
             }
             results
         }
@@ -2379,15 +2390,18 @@ async fn run_bulk(state: &AppState, actor: &str, server: &Server, form: &BulkFor
     Ok(BulkOutcome { verb, place, total: names.len(), failed })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn bulk_one(
+    state: &AppState,
     conn: &mut ldap3::Ldap,
     base_dn: &str,
-    bind: &str,
+    server: &Server,
     guard: &Guard,
     action: &str,
     name: &str,
     target: &str,
 ) -> Result<(), String> {
+    let bind = server.bind_dn.as_str();
     let user = ldap::find_user_for_change(conn, base_dn, name, bind).await?;
     guard.check(conn, &user.dn).await?;
     match action {
@@ -2399,7 +2413,9 @@ async fn bulk_one(
         "move" => {
             // A bind account given as a DN stops working when the DN changes.
             refuse_bind_account(bind.trim().eq_ignore_ascii_case(&user.dn), name, "moving")?;
-            ldap::move_entry(conn, base_dn, &user.dn, target).await
+            let now = ldap::move_entry(conn, base_dn, &user.dn, target).await?;
+            settings::follow(&state.db, conn, server.id, &user.dn, &now).await;
+            Ok(())
         }
         other => Err(format!("Unknown action '{other}'")),
     }
@@ -2522,7 +2538,9 @@ pub async fn unlock_user(
 
     let result: Result<(), String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
-        ldap::unlock_user(&mut conn, &base_dn, &username).await
+        let dn = ldap::unlock_user(&mut conn, &base_dn, &username).await?;
+        directory::forget_wrong_passwords(&mut conn, id, &dn).await;
+        Ok(())
     }
     .await;
     db::log_action(&state.db, &actor, "user.unlock", &username, Some(id), &result).await;

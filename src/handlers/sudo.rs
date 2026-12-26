@@ -283,13 +283,16 @@ pub async fn save(State(state): State<AppState>, CurrentUser(actor): CurrentUser
             return Err("The domain's schema has no sudo rules yet. Follow the steps on this page first.".to_string());
         }
         let before = if editing { Some(sudo::find(&mut conn, &base_dn, f.dn.trim(), now_unix()).await?) } else { None };
+        if before.as_ref().is_some_and(|b| b.state == RuleState::Defaults) {
+            return Err(NOT_A_RULE.to_string());
+        }
         let mut input = f.input();
         if before.is_some() {
             // The name is the rule's CN and stays, whatever it is: a rule made
             // elsewhere may have one EasyDC would not give a new rule.
             input.name = "kept".to_string();
         }
-        let mut checked = match sudo::check(&input) {
+        let mut checked = match sudo::check_edit(&input, before.as_ref()) {
             Ok(c) => c,
             Err(e) => {
                 let mut v = f.view();
@@ -302,7 +305,7 @@ pub async fn save(State(state): State<AppState>, CurrentUser(actor): CurrentUser
         }
         let (hosts, unknown) = sudo::resolve_hosts(&mut conn, &base_dn, &checked.hosts).await?;
         checked.hosts = hosts;
-        let named = sudo::look_up(&mut conn, &base_dn, &checked.users).await?;
+        let named = sudo::look_up(&mut conn, &base_dn, &sudo::names_of(&checked.users)).await?;
         let mut warnings = sudo::warnings(&checked, &named, &unknown);
         // A rule no server can read does nothing: one already marked so, or a
         // new one in an OU=SUDOers made without the read access.
@@ -351,6 +354,10 @@ pub async fn save(State(state): State<AppState>, CurrentUser(actor): CurrentUser
     }
 }
 
+/// sudo's own `cn=defaults`, which looks like a rule turned off.
+const NOT_A_RULE: &str = "That is not a rule: \"defaults\" holds sudo's options for every rule on every server. \
+     EasyDC does not change or delete it. Use the tool that made it.";
+
 #[derive(Deserialize)]
 pub struct RuleForm {
     dn: String,
@@ -364,6 +371,9 @@ pub async fn turn_off(State(state): State<AppState>, CurrentUser(actor): Current
     let result: Result<String, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
         let rule = sudo::find(&mut conn, &base_dn, f.dn.trim(), now_unix()).await?;
+        if rule.state == RuleState::Defaults {
+            return Err(NOT_A_RULE.to_string());
+        }
         target = format!("{} (users were: {})", rule.name, if rule.users.is_empty() { "none".to_string() } else { rule.users.join(", ") });
         sudo::turn_off(&mut conn, &rule.dn).await?;
         Ok(rule.name)
@@ -392,6 +402,9 @@ pub async fn delete(State(state): State<AppState>, CurrentUser(actor): CurrentUs
             rule.hosts.join(", "),
             rule.commands.join(", ")
         );
+        if rule.is_defaults() {
+            return Err(NOT_A_RULE.to_string());
+        }
         sudo::delete(&mut conn, &rule.dn).await?;
         Ok(rule.name)
     }
@@ -527,11 +540,13 @@ mod tests {
         web.no_password = true;
         web.readable = Some(false);
         web.elsewhere = Some("OU=Linux,DC=lab,DC=test".into());
+        let mut defaults = rule("defaults", RuleState::Defaults);
+        defaults.options = vec!["use_pty".into()];
         let html = page(|c| {
             c.insert("schema", &sudo::Schema { attributes: 10, class: true });
             c.insert("ready", &true);
             c.insert("place", &sudo::Place { exists: true, readable: false });
-            c.insert("rules", &[web, off.clone()]);
+            c.insert("rules", &[web, off.clone(), defaults]);
             c.insert("unreadable", &1);
             c.insert("safe_to_delete", &[off.dn.clone()]);
             c.insert("who", &["ann", "%ops"]);
@@ -545,6 +560,8 @@ mod tests {
         assert!(html.contains("keep using it for up to 6 hours"), "a rule that still names people");
         assert_eq!(html.matches(r##"data-bs-target="#turnOffModal""##).count(), 1, "only a rule that names people can be turned off");
         assert!(html.contains(r#"<option value="%ops">"#));
+        assert!(html.contains("Options for every server") && html.contains("use_pty"));
+        assert!(!html.contains("Delete defaults") && !html.contains("Edit defaults"), "sudo's defaults are not a rule to change here");
     }
 
     #[test]

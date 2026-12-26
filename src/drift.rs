@@ -33,6 +33,8 @@ pub struct Copy {
     /// Windows cannot read the permissions of the folder itself: see
     /// [`crate::sd::Descriptor::windows_rejects`].
     pub windows_unreadable: bool,
+    /// EasyDC could not read those permissions, so it cannot tell.
+    pub permissions_unread: bool,
 }
 
 impl Copy {
@@ -341,11 +343,20 @@ pub fn report(realm: &str, pdc: &str, gpos: &[DirectoryGpo], dcs: &[DcHolding]) 
                 _ => {}
             }
         }
-        let windows_unreadable: Vec<String> = dcs
-            .iter()
-            .filter(|d| matches!(&d.holding, Holding::Read { gpos, .. } if gpos.get(&gpo.guid).is_some_and(|c| c.windows_unreadable)))
-            .map(|d| d.name.clone())
-            .collect();
+        let dcs_where = |what: fn(&Copy) -> bool| -> Vec<String> {
+            dcs.iter()
+                .filter(|d| matches!(&d.holding, Holding::Read { gpos, .. } if gpos.get(&gpo.guid).is_some_and(what)))
+                .map(|d| d.name.clone())
+                .collect()
+        };
+        let windows_unreadable = dcs_where(|c| c.windows_unreadable);
+        let unread = dcs_where(|c| c.permissions_unread);
+        if !unread.is_empty() {
+            notes.push(format!(
+                "EasyDC could not read the permissions of its folder on {}, so it cannot tell whether Windows can. The account EasyDC signs in with may not be allowed to.",
+                and_list(&unread)
+            ));
+        }
         if !windows_unreadable.is_empty() {
             notes.push(format!(
                 "Windows cannot read the permissions of its folder on {}: they hold an entry in a form Windows refuses, as EasyDC 0.6.0 to 0.7.3 wrote them. \
@@ -864,6 +875,12 @@ mod tests {
         assert!(g.notes[0].starts_with("Windows cannot read the permissions of its folder on DC1 and DC3:"), "{}", g.notes[0]);
         assert_eq!(r.drifted().count(), 1, "a GPO to look at");
         assert_eq!(and_list(&["A".into(), "B".into(), "C".into()]), "A, B and C");
+
+        let mut closed = copy(3, &[]);
+        closed.permissions_unread = true;
+        let r = report("lab.test", "DC1", &directory(3), &[dc("DC1", Some(copy(3, &[]))), dc("DC2", Some(closed))]);
+        assert!(r.gpos[0].windows_unreadable.is_empty());
+        assert!(r.gpos[0].notes[0].contains("could not read the permissions of its folder on DC2"), "not taken for fine: {:?}", r.gpos[0].notes);
     }
 
     #[test]

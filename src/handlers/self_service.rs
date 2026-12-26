@@ -43,6 +43,7 @@ fn done_message(d: &Done) -> Option<&'static str> {
         "on" => Some("Saved. Self-service is on for this domain."),
         "off" => Some("Saved. Self-service is off for this domain."),
         "granted" => Some("The account was given its rights. You can turn self-service on now."),
+        "revoked" => Some("The rights self-service no longer needs were taken away from its account."),
         _ => None,
     }
 }
@@ -99,7 +100,8 @@ async fn render(
     ctx.insert("ldaps", &server.ldap_url.to_ascii_lowercase().starts_with("ldaps://"));
     let loaded: Result<(), String> = async {
         let (mut conn, base_dn) = ldap::open_after(server, flash_error.as_deref()).await?;
-        ctx.insert("ous", &settings::places(&mut conn, &base_dn).await?);
+        let places = settings::places(&mut conn, &base_dn).await?;
+        ctx.insert("ous", &places);
         let schema = Partitions::read(&mut conn, &base_dn).await.schema;
         let in_schema = crate::sshkey::ready(&mut conn, &schema).await.unwrap_or(false);
         let foreign = in_schema && !crate::delegation::ssh_key_delegable(&mut conn, &base_dn).await;
@@ -109,8 +111,14 @@ async fn render(
             match settings::find_account(&mut conn, &base_dn, &s.bind_dn).await? {
                 Some(account) => {
                     ctx.insert("account_name", &account.name);
-                    if !s.ous.is_empty() {
-                        let missing = settings::missing_rights(&mut conn, &base_dn, s, &account).await?;
+                    let (here, gone) = settings::still_there(s, &places);
+                    ctx.insert("gone", &gone);
+                    // With an OU gone, what is needed is not known until the admin says where it went.
+                    if gone.is_empty() {
+                        ctx.insert("unneeded", &settings::unneeded_rights(&mut conn, &base_dn, s, &account).await?);
+                    }
+                    if !here.ous.is_empty() {
+                        let missing = settings::missing_rights(&mut conn, &base_dn, &here, &account).await?;
                         ctx.insert("missing_any", &missing.any());
                         ctx.insert("missing", &missing);
                     }
@@ -245,7 +253,8 @@ pub async fn grant(State(state): State<AppState>, headers: HeaderMap, CurrentUse
         let account = settings::find_account(&mut conn, &base_dn, &s.bind_dn)
             .await?
             .ok_or_else(|| format!("The account {} is no longer in the domain. Choose another and save.", s.bind_dn))?;
-        settings::grant(&mut conn, &base_dn, &s, &account).await
+        let (here, _) = settings::still_there(&s, &settings::places(&mut conn, &base_dn).await?);
+        settings::grant(&mut conn, &base_dn, &here, &account).await
     }
     .await;
     let target = match &result {
@@ -255,6 +264,37 @@ pub async fn grant(State(state): State<AppState>, headers: HeaderMap, CurrentUse
     db::log_action(&state.db, &actor, "selfservice.grant", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
     match result {
         Ok(_) => Redirect::to(&format!("/servers/{id}/self-service?done=granted")).into_response(),
+        Err(e) => render(&state, &headers, &server, None, None, Some(e)).await,
+    }
+}
+
+/// Take away the rights the saved account has and self-service no longer needs.
+pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, CurrentUser(actor): CurrentUser, Path(id): Path<i64>) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return Redirect::to("/").into_response();
+    };
+    let Some(s) = settings::load(&state.db, id).await else {
+        return Redirect::to(&format!("/servers/{id}/self-service")).into_response();
+    };
+    let result: Result<Vec<String>, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        let account = settings::find_account(&mut conn, &base_dn, &s.bind_dn)
+            .await?
+            .ok_or_else(|| format!("The account {} is no longer in the domain.", s.bind_dn))?;
+        let (_, gone) = settings::still_there(&s, &settings::places(&mut conn, &base_dn).await?);
+        if !gone.is_empty() {
+            return Err("Nothing was taken away: an OU chosen for self-service is no longer there. Choose the OUs again and save first.".to_string());
+        }
+        settings::revoke_unneeded(&mut conn, &base_dn, &s, &account).await
+    }
+    .await;
+    let target = match &result {
+        Ok(taken) => format!("{}: {}", s.bind_dn, taken.join("; ")),
+        Err(_) => s.bind_dn.clone(),
+    };
+    db::log_action(&state.db, &actor, "selfservice.revoke", &target, Some(id), &result.as_ref().map(|_| ()).map_err(Clone::clone)).await;
+    match result {
+        Ok(_) => Redirect::to(&format!("/servers/{id}/self-service?done=revoked")).into_response(),
         Err(e) => render(&state, &headers, &server, None, None, Some(e)).await,
     }
 }

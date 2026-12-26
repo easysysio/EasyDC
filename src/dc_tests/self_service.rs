@@ -21,7 +21,7 @@ use tower_service::Service;
 use super::{password, unique};
 use crate::auth::CurrentUser;
 use crate::delegation::{self, SELF_SERVICE_DETAILS, SELF_SERVICE_KEYS, SELF_SERVICE_POLICIES};
-use crate::handlers::self_service as admin;
+use crate::handlers::{ldap_mgmt, self_service as admin};
 use crate::ldap::{self, LdapResult};
 use crate::models::Server;
 use crate::selfservice::{directory, pages, settings};
@@ -209,6 +209,15 @@ async fn turn_on(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
     // EasyDC's own account and a name nobody has are refused outright.
     let mine = s.save(&[("account", &server.bind_dn), ("password", "x"), ("ou", &s.people), ("enabled", "1")]).await;
     check!(mine.body.contains("EasyDC itself signs in as"), "EasyDC's own account: {}", mine.body);
+    // In every form the account can be written in, one it has no user
+    // principal name for too, as Samba's own Administrator.
+    let own = settings::own_account(conn, base_dn, server).await?;
+    for form in [format!("{}@{}", own.name, s.domain), format!("{}@{}", own.name, s.netbios), format!("{}\\{}", s.netbios, own.name), own.dn.clone()] {
+        let found = settings::find_account(conn, base_dn, &form).await?;
+        check!(found.is_some_and(|a| a.dn == own.dn), "{form} is not found as {}", own.dn);
+    }
+    let lost = Server { bind_dn: "nobody-at-all-here@example.com".into(), ..server.clone() };
+    check!(settings::own_account(conn, base_dn, &lost).await.is_err(), "an account EasyDC cannot find is no error");
     let nobody = s.save(&[("account", "nobody-at-all-here"), ("password", "x"), ("enabled", "1")]).await;
     check!(nobody.body.contains("There is no user nobody-at-all-here"), "{}", nobody.body);
     let wrong = s.save(&[("account", &s.limited), ("password", "Not-its-password-1"), ("ou", &s.people), ("enabled", "1")]).await;
@@ -376,9 +385,39 @@ async fn people_use_it(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, ou: &st
     let edited = s.save(&fields).await;
     check!(edited.body.contains("Saved. Self-service stays on, but"), "adding an OU without rights: {}", edited.body);
     check!(s.send("GET", "/", Some(&bob_token), &[]).await.status == StatusCode::OK, "bob was signed out by the edit");
+    let granted = read(admin::grant(State(s.state.clone()), HeaderMap::new(), CurrentUser("admin".into()), Path(ID)).await).await;
+    check!(granted.location.ends_with("done=granted"), "grant on both: {} {}", granted.location, granted.body);
+    check!(!s.admin_page().await.contains("Take these rights away"), "rights that are needed are offered to be taken away");
+
+    // The OU is renamed on the OUs page: its people stay in.
+    let form = ldap_mgmt::RenameOuForm { ou_dn: s.people.clone(), new_name: "Staff, all".into() };
+    let _ = ldap_mgmt::ou_rename(State(s.state.clone()), CurrentUser("admin".into()), Path(ID), Form(form)).await;
+    let now = settings::load(&s.state.db, ID).await.ok_or("no settings")?;
+    let staff = now.ous.iter().find(|o| o.contains("Staff")).cloned().ok_or_else(|| format!("the renamed OU is not followed: {:?}", now.ous))?;
+    check!(s.send("GET", "/", Some(&bob_token), &[]).await.status == StatusCode::OK, "bob was signed out by the rename");
+    check!(s.sign_in(&bob, &bob_new).await.token.is_some(), "bob cannot sign in after the rename");
+    // Renamed by something else, the page says so.
+    ldap::rename_ou(conn, &contractors, "Externals").await?;
+    let page = s.admin_page().await;
+    check!(page.contains("No longer in the domain") && page.contains("On<"), "an OU renamed elsewhere: {page}");
+    let externals = format!("OU=Externals,{ou}");
+
+    // Without that OU and without SSH keys, the account has rights to spare.
+    let fewer = s.save(&[("account", ""), ("password", ""), ("ou", &staff), ("enabled", "1")]).await;
+    check!(fewer.location.ends_with("done=on"), "fewer rights: {} {}", fewer.location, fewer.body);
+    let page = s.admin_page().await;
+    check!(page.contains("Take these rights away") && page.contains(&externals), "the rights left are not shown: {page}");
+    let revoked = read(admin::revoke(State(s.state.clone()), HeaderMap::new(), CurrentUser("admin".into()), Path(ID)).await).await;
+    check!(revoked.location.ends_with("done=revoked"), "revoke: {} {}", revoked.location, revoked.body);
+    let account = settings::find_account(conn, base_dn, &s.limited).await?.ok_or("the limited account is gone")?;
+    let left = delegation::self_service_rights(conn, base_dn, &account.sid).await?;
+    let mut kept: Vec<&str> = left.iter().map(|(_, task)| *task).collect();
+    kept.sort();
+    check!(kept == [SELF_SERVICE_DETAILS, SELF_SERVICE_POLICIES], "rights after taking the rest away: {left:?}");
+    check!(!s.admin_page().await.contains("Take these rights away"), "still offered after taking them");
 
     // Turned off: everyone is signed out.
-    let off = s.save(&[("account", ""), ("password", ""), ("ou", &s.people)]).await;
+    let off = s.save(&[("account", ""), ("password", ""), ("ou", &staff)]).await;
     check!(off.location.ends_with("done=off"), "turning it off: {} {}", off.location, off.body);
     check!(s.send("GET", "/", Some(&bob_token), &[]).await.location == "/sign-in?ended=1", "bob is still signed in");
     let closed = s.send("GET", "/sign-in", None, &[]).await;
@@ -494,6 +533,25 @@ async fn burst(s: &Setup, conn: &mut ldap3::Ldap, base_dn: &str, pso: &str) -> L
     // paused, not locked out.
     let paused = s.sign_in(&ann, &ann_pw).await;
     check!(paused.body.contains("Too many wrong passwords"), "the right password while paused: {}", paused.body);
+
+    // The help desk resets it: the pause is over, here and on the DC.
+    let reset_pw = password();
+    let form = ldap_mgmt::ResetPasswordForm { password: reset_pw.clone(), force_change: None };
+    let _ = ldap_mgmt::reset_password(State(s.state.clone()), CurrentUser("admin".into()), Path((ID, ann.clone())), Query(Default::default()), Form(form)).await;
+    let u = user(conn, base_dn, &ann).await?;
+    check!(u.bad_pwd_count == 0, "{} wrong passwords on the DC after a reset", u.bad_pwd_count);
+    let a = s.sign_in(&ann, &reset_pw).await;
+    check!(a.token.is_some(), "ann is still paused after a reset: {}", a.body);
+
+    // And so when they unlock it.
+    for _ in 0..2 {
+        s.sign_in(&ann, "Not-the-password-1").await;
+    }
+    let paused = s.sign_in(&ann, &reset_pw).await;
+    check!(paused.body.contains("Too many wrong passwords"), "after two more: {}", paused.body);
+    let _ = ldap_mgmt::unlock_user(State(s.state.clone()), CurrentUser("admin".into()), Path((ID, ann.clone())), Query(Default::default())).await;
+    let a = s.sign_in(&ann, &reset_pw).await;
+    check!(a.token.is_some(), "ann is still paused after an unlock: {}", a.body);
     Ok(())
 }
 

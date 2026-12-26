@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- Self-service always refuses the account EasyDC itself signs in with, as its page says. When that account was entered as `name@domain` and had no user principal name, as Samba's own Administrator has none, EasyDC did not recognise it: it could be chosen as self-service's account if it was not an admin, and could sign in to self-service if it was not an admin or admins were allowed. If EasyDC cannot find its own account, self-service now lets nobody in. Resetting, disabling or deleting that account in EasyDC is refused in that form too.
+- Saving a sudo rule keeps its `authenticate` option. It was dropped without a word, so a rule meant to ask for a password stopped asking where sudo's defaults say not to. A rule with both `sudoRunAsUser` and the old `sudoRunAs` keeps only the first when saved, as sudo reads it.
+- Self-service reads the address a trusted proxy adds with a port, such as `198.51.100.1:51234`. It skipped it and believed the one before it, which the visitor can make up, so the limit on wrong passwords per address could be avoided.
+- The Self-service page lists the rights its account no longer needs, after an OU, *Users* or SSH keys is unticked, and **Take these rights away** removes them. They stayed without a word.
+
+### Fixed
+- sudo's own `defaults` entry is shown as the options for every server. It was listed as a rule turned off, and as safe to delete.
+- The Sudo tab of a user or group counts the rules that name people by number or netgroup, which EasyDC cannot match, instead of saying that no rule reaches them. A computer's panel counts hosts such as `web*` too.
+- Sudo rules made with another tool can be edited: values they already have, such as `!user`, `#uid`, `+netgroup` or `web*`, stay as they are.
+- A host whose name has only the letters a to f and digits, such as `db1.fab.ad`, is looked up as a computer in a sudo rule, and no longer taken for an address.
+- **Repair permissions** on a GPO can be run again if it stopped half way, and says when a DC did not let EasyDC open the folder instead of counting that DC as done. The SYSVOL check says when it cannot read a folder's permissions.
+- Renaming an OU in EasyDC no longer shuts its users out of self-service, and moving self-service's account no longer stops it. When an OU was renamed with another tool, the Self-service page says so.
+- Someone paused in self-service after wrong passwords can sign in at once when the help desk resets their password or unlocks them in EasyDC. A reset now also clears the DC's own count of wrong passwords, unless the account is locked.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

@@ -80,6 +80,11 @@ async fn who_am_i(conn: &mut ldap3::Ldap) -> LdapResult<(String, String)> {
     parse_whoami(&who.authzid).ok_or_else(|| "The DC did not say which account EasyDC signs in with.".to_string())
 }
 
+/// What a DC answers for a folder that does not exist.
+fn not_there(status: NtStatus) -> bool {
+    [NtStatus::OBJECT_NAME_NOT_FOUND, NtStatus::OBJECT_PATH_NOT_FOUND, NtStatus::NOT_FOUND, NtStatus::NOT_A_DIRECTORY].contains(&status)
+}
+
 struct Share {
     client: SmbClient,
     tree: Tree,
@@ -108,12 +113,13 @@ impl Share {
         Ok(Share { client, tree })
     }
 
-    async fn open_folder(&mut self, path: &str, access: u32) -> LdapResult<FileId> {
-        self.open_with(path, access, FILE_DIRECTORY_FILE).await
-    }
-
     /// `create_options` 0 opens a file or a folder.
     async fn open_with(&mut self, path: &str, access: u32, create_options: u32) -> LdapResult<FileId> {
+        self.try_open(path, access, create_options).await?.map_err(|status| format!("Could not open {path}: {status:?}"))
+    }
+
+    /// [`Self::open_with`], with the DC's own answer when it refuses.
+    async fn try_open(&mut self, path: &str, access: u32, create_options: u32) -> LdapResult<Result<FileId, NtStatus>> {
         let req = CreateRequest {
             requested_oplock_level: OplockLevel::None,
             impersonation_level: ImpersonationLevel::Impersonation,
@@ -129,19 +135,22 @@ impl Share {
         let tree_id = self.tree.tree_id;
         let frame = self.client.connection_mut().execute(Command::Create, &req, Some(tree_id)).await.map_err(|e| e.to_string())?;
         if frame.header.status != NtStatus::SUCCESS {
-            return Err(format!("Could not open {path}: {:?}", frame.header.status));
+            return Ok(Err(frame.header.status));
         }
         let mut cursor = ReadCursor::new(&frame.body);
-        Ok(CreateResponse::unpack(&mut cursor).map_err(|e| e.to_string())?.file_id)
+        Ok(Ok(CreateResponse::unpack(&mut cursor).map_err(|e| e.to_string())?.file_id))
     }
 
-    async fn is_folder(&mut self, path: &str) -> bool {
-        match self.open_folder(path, READ_CONTROL).await {
+    /// Whether the folder is there. A DC that will not say, because access is
+    /// denied or the connection dropped, is an error and not a missing folder.
+    async fn is_folder(&mut self, path: &str) -> LdapResult<bool> {
+        match self.try_open(path, READ_CONTROL, FILE_DIRECTORY_FILE).await? {
             Ok(id) => {
                 let _ = self.tree.close_handle(self.client.connection_mut(), id).await;
-                true
+                Ok(true)
             }
-            Err(_) => false,
+            Err(status) if not_there(status) => Ok(false),
+            Err(status) => Err(format!("Could not open {path}: {status:?}")),
         }
     }
 
@@ -271,7 +280,7 @@ impl Share {
     /// The GPO folders in `realm/Policies`, by GUID, and the scripts folder.
     async fn holding(&mut self, realm: &str) -> LdapResult<drift::Holding> {
         let policies = format!("{realm}/Policies");
-        if !self.is_folder(&policies).await {
+        if !self.is_folder(&policies).await? {
             return Ok(drift::Holding::Read { gpos: Default::default(), scripts: None, no_policies: true });
         }
         let listed = self.client.list_directory(&mut self.tree, &policies).await.map_err(|e| format!("{policies}: {e}"))?;
@@ -285,11 +294,14 @@ impl Share {
             let mut copy = self.walk(&folder).await?;
             // One more request per GPO: the folder's own permissions. What
             // is inside is read by the full comparison.
-            copy.windows_unreadable = self.read_descriptor(&folder).await.is_ok_and(|d| d.windows_rejects());
+            match self.read_descriptor(&folder).await {
+                Ok(d) => copy.windows_unreadable = d.windows_rejects(),
+                Err(_) => copy.permissions_unread = true,
+            }
             gpos.insert(guid.to_uppercase(), copy);
         }
         let scripts_dir = format!("{realm}/scripts");
-        let scripts = if self.is_folder(&scripts_dir).await { Some(self.walk(&scripts_dir).await?) } else { None };
+        let scripts = if self.is_folder(&scripts_dir).await? { Some(self.walk(&scripts_dir).await?) } else { None };
         Ok(drift::Holding::Read { gpos, scripts, no_policies: false })
     }
 }
@@ -363,7 +375,7 @@ impl Share {
     /// Every file's SHA-256 and every file's and folder's permissions in
     /// `root`, the folder itself included. Links are listed, never followed.
     async fn full(&mut self, root: &str) -> LdapResult<drift::Full> {
-        if !self.is_folder(root).await {
+        if !self.is_folder(root).await? {
             return Ok(drift::Full::Missing);
         }
         let mut items = std::collections::BTreeMap::new();
@@ -483,8 +495,10 @@ impl Share {
     /// In `root` and everything inside it, rewrite each access list that
     /// Windows refuses (see [`Descriptor::windows_rejects`]) in the form it
     /// reads, and check that the DC kept it. Only the DACL is written, with
-    /// the same entries. Links are never followed. Returns how many files
-    /// and folders were rewritten.
+    /// the same entries. Links are never followed. `root` itself goes last:
+    /// it is what the SYSVOL check looks at, so a repair that stops half way
+    /// is still found and can be run again. Returns how many files and
+    /// folders were rewritten.
     async fn repair_for_windows(&mut self, root: &str) -> LdapResult<usize> {
         let mut paths = vec![root.to_string()];
         let mut pending = vec![root.to_string()];
@@ -508,7 +522,8 @@ impl Share {
             }
         }
         let mut rewritten = 0;
-        for path in paths {
+        // A folder is listed before what is in it, so backwards is inside first.
+        for path in paths.into_iter().rev() {
             let found = self.read_descriptor(&path).await?;
             if !found.windows_rejects() {
                 continue;
@@ -547,7 +562,11 @@ pub async fn repair_for_windows(server: &Server, conn: &mut ldap3::Ldap, base_dn
                 return Err("it has no DNS name in the directory, so EasyDC cannot reach it.".to_string());
             }
             let mut share = Share::connect(server, &dc.dns_host_name, &domain, &user).await?;
-            let result = if share.is_folder(&folder).await { share.repair_for_windows(&folder).await.map(Some) } else { Ok(None) };
+            let result = match share.is_folder(&folder).await {
+                Ok(true) => share.repair_for_windows(&folder).await.map(Some),
+                Ok(false) => Ok(None),
+                Err(e) => Err(e),
+            };
             share.close().await;
             result
         };
@@ -614,7 +633,7 @@ async fn open_pdc(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str) -> Lda
     let (domain, user) = who_am_i(&mut ldap).await?;
     let mut share = Share::connect(server, &dc.dns_host_name, &domain, &user).await?;
     let realm = ldap::base_dn_to_domain(base_dn).to_lowercase();
-    if !share.is_folder(&format!("{realm}/Policies")).await {
+    if !share.is_folder(&format!("{realm}/Policies")).await.map_err(|e| format!("{}: {e}", dc.name))? {
         return Err(format!("{} has no {realm}/Policies folder in its sysvol share.", dc.name));
     }
     Ok(OnPdc { ldap, share, dc: dc.name.clone(), realm })
@@ -720,7 +739,8 @@ pub async fn delete_gpo(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, 
             let result = async {
                 ldap::delete_gpo_tree(&mut t.ldap, &gpo_dn).await?;
                 let folder = gpo_folder(&t.realm, &guid);
-                if t.share.is_folder(&folder).await {
+                let there = t.share.is_folder(&folder).await;
+                if there.map_err(|e| format!("The GPO was deleted, but EasyDC could not check for its folder in SYSVOL on {}: {e}", t.dc))? {
                     t.share
                         .remove_tree(&folder)
                         .await

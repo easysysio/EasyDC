@@ -253,7 +253,7 @@
             form.elements.kind.value = data.kind;
         }
         EasySudo.load(panel.querySelector('.js-sudo-reach'), '/servers/{{ server.id }}/sudo/reach?group=' + encodeURIComponent(data.group),
-            { none: 'No sudo rule names this group, or a group it is in.', hideUnready: true });
+            { none: 'No sudo rule names this group, or a group it is in.', odd: 'groups by number or netgroup', hideUnready: true });
     } });
 })();
 </script>

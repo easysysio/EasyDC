@@ -978,11 +978,22 @@ pub async fn find_user_for_change(
     Ok(UserForChange { dn: e.dn, is_bind, uac })
 }
 
+/// The domain an object is in: `DC=lab,DC=test` of `CN=Ann,OU=Staff,DC=lab,DC=test`.
+fn domain_dn(dn: &str) -> &str {
+    let lower = dn.to_ascii_lowercase();
+    if lower.starts_with("dc=") { dn } else { lower.find(",dc=").map_or("", |i| &dn[i + 1..]) }
+}
+
 pub(crate) fn is_bind_account(bind: &str, dn: &str, upn: &str, sam: &str) -> bool {
     let bind = bind.trim();
     !bind.is_empty()
         && (bind.eq_ignore_ascii_case(dn)
             || (!upn.is_empty() && bind.eq_ignore_ascii_case(upn))
+            // `name@domain` works for an account with no userPrincipalName too,
+            // such as Samba's built-in Administrator.
+            || bind.rsplit_once('@').is_some_and(|(name, domain)| {
+                name.eq_ignore_ascii_case(sam) && (!domain.contains('.') || domain.eq_ignore_ascii_case(&base_dn_to_domain(domain_dn(dn))))
+            })
             || bind.rsplit_once('\\').is_some_and(|(_, user)| user.eq_ignore_ascii_case(sam)))
 }
 
@@ -1984,12 +1995,35 @@ pub(crate) fn password_error(what: &str, rc: u32, text: &str) -> String {
 
 // ── unlock account ─────────────────────────────────────────────────────────────
 
+/// Start the DC's count of wrong passwords again after a password reset,
+/// which Samba does not do itself: one more would otherwise still lock the
+/// account. An account that is locked stays so, until someone unlocks it.
+pub async fn clear_wrong_passwords(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResult<()> {
+    const LOCKED: i64 = 0x10;
+    let (found, _) = ldap
+        .with_timeout(OP_TIMEOUT)
+        .search(dn, Scope::Base, "(objectClass=user)", vec!["badPwdCount", "msDS-User-Account-Control-Computed"])
+        .await
+        .map_err(ldap_err)?
+        .success()
+        .map_err(ldap_err)?;
+    let Some(e) = found.into_iter().next().map(SearchEntry::construct) else { return Ok(()) };
+    let number = |a: &str| attr(&e, a).parse::<i64>().unwrap_or(0);
+    if number("badPwdCount") == 0 || number("msDS-User-Account-Control-Computed") & LOCKED != 0 {
+        return Ok(());
+    }
+    let mods: Vec<Mod<Vec<u8>>> = vec![Mod::Replace(sv("lockoutTime"), HashSet::from([sv("0")]))];
+    ldap.with_timeout(OP_TIMEOUT).modify(dn, mods).await.map_err(ldap_err)?.success().map_err(ldap_err)?;
+    Ok(())
+}
+
 /// Clear an account lockout by resetting lockoutTime to 0.
+/// Returns the DN of the user unlocked.
 pub async fn unlock_user(
     ldap: &mut ldap3::Ldap,
     base_dn: &str,
     username: &str,
-) -> LdapResult<()> {
+) -> LdapResult<String> {
     let dn = find_user_dn(ldap, base_dn, username).await?;
     let mods: Vec<Mod<Vec<u8>>> =
         vec![Mod::Replace(sv("lockoutTime"), HashSet::from([sv("0")]))];
@@ -1998,7 +2032,7 @@ pub async fn unlock_user(
         .map_err(ldap_err)?
         .success()
         .map_err(dc_failed("Failed to unlock account"))?;
-    Ok(())
+    Ok(dn)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3294,7 +3328,7 @@ pub async fn set_computer_enabled(
 
 /// Move a computer into the OU or container `target`. A domain controller
 /// stays in Domain Controllers, where the policies DCs need apply.
-pub async fn move_computer(ldap: &mut ldap3::Ldap, base_dn: &str, account: &str, target: &str) -> LdapResult<()> {
+pub async fn move_computer(ldap: &mut ldap3::Ldap, base_dn: &str, account: &str, target: &str) -> LdapResult<String> {
     let computer = find_computer(ldap, base_dn, account).await?;
     computer.refuse_dc("move")?;
     move_entry(ldap, base_dn, &computer.dn, target).await
@@ -3932,11 +3966,12 @@ pub async fn create_ou(
 
 // ── rename OU ─────────────────────────────────────────────────────────────────
 
+/// Returns the OU's DN now.
 pub async fn rename_ou(
     ldap: &mut ldap3::Ldap,
     ou_dn: &str,
     new_name: &str,
-) -> LdapResult<()> {
+) -> LdapResult<String> {
     let new_name = new_name.trim();
     let what = sentence(&format!("{} was not renamed", link_place(ou_dn)));
     if new_name.is_empty() {
@@ -3945,7 +3980,7 @@ pub async fn rename_ou(
     let new_rdn = format!("OU={}", dn_escape(new_name));
     let res = ldap.with_timeout(OP_TIMEOUT).modifydn(ou_dn, &new_rdn, true, None).await.map_err(ldap_err)?;
     match res.rc {
-        0 => Ok(()),
+        0 => Ok(format!("{new_rdn},{}", parent_dn(ou_dn))),
         68 => Err(format!("{what}: an OU or container named {new_name} is already there.")),
         _ => Err(refused(&what, &link_place(ou_dn), &res)),
     }
@@ -4020,7 +4055,7 @@ pub async fn move_object_to_ou(
     base_dn: &str,
     dn: &str,
     target_ou_dn: &str,
-) -> LdapResult<()> {
+) -> LdapResult<String> {
     move_entry(ldap, base_dn, dn, target_ou_dn).await
 }
 
@@ -4044,18 +4079,18 @@ pub async fn container_name(ldap: &mut ldap3::Ldap, base_dn: &str, dn: &str) -> 
 }
 
 /// Move the object at `dn` into the OU or container `target`, keeping its
-/// name. Nothing happens when it is already there.
+/// name. Nothing happens when it is already there. Returns its DN now.
 pub async fn move_entry(
     ldap: &mut ldap3::Ldap,
     base_dn: &str,
     dn: &str,
     target: &str,
-) -> LdapResult<()> {
+) -> LdapResult<String> {
     if !is_within(target, base_dn) {
         return Err(format!("{target} is not in this domain"));
     }
     if parent_dn(dn).eq_ignore_ascii_case(target) {
-        return Ok(());
+        return Ok(dn.to_string());
     }
     let rdn = dn_parts(dn).first().copied().ok_or_else(|| format!("Invalid DN: {dn}"))?;
     let res = ldap
@@ -4065,7 +4100,7 @@ pub async fn move_entry(
         .map_err(ldap_err)?;
     let (name, place) = (first_rdn_value(rdn), first_rdn_value(target));
     match res.rc {
-        0 => Ok(()),
+        0 => Ok(format!("{rdn},{target}")),
         68 => Err(format!("{place} already holds an object named {name}")),
         32 => Err(format!("{target} does not exist")),
         _ => Err(dc_refused(&format!("Failed to move {name}"), &res)),
@@ -6555,6 +6590,9 @@ mod user_tree_tests {
         assert!(!is_bind_account("CN=bob,CN=Users,DC=x,DC=com", dn, upn, sam));
         assert!(!is_bind_account("", dn, "", sam));
         assert!(!is_bind_account("bob@x.com", dn, "", sam), "no UPN on the account");
+        assert!(is_bind_account("administrator@x.com", dn, "", sam), "Samba's Administrator has no UPN");
+        assert!(is_bind_account("administrator@X", dn, "", sam));
+        assert!(!is_bind_account("administrator@other.com", dn, "", sam));
     }
 
     #[test]

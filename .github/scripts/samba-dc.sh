@@ -48,7 +48,7 @@ wait)
             docker exec dc samba --version
             exit 0
         fi
-        [ "$(docker inspect -f '{{.State.Running}}' dc)" = "true" ] || break
+        [[ "$(docker inspect -f '{{.State.Running}}' dc)" = "true" ]] || break
         sleep 4
     done
     docker logs dc

@@ -283,6 +283,7 @@ async fn main() {
         .route("/servers/:id/self-service", get(handlers::self_service::page))
         .route("/servers/:id/self-service/save", post(handlers::self_service::save))
         .route("/servers/:id/self-service/grant", post(handlers::self_service::grant))
+        .route("/servers/:id/self-service/revoke", post(handlers::self_service::revoke))
         .route("/servers/:id/delegation", get(handlers::delegation::page))
         .route("/servers/:id/delegation/grant", post(handlers::delegation::grant))
         .route("/servers/:id/delegation/revoke", post(handlers::delegation::revoke))

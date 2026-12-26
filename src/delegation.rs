@@ -690,10 +690,35 @@ async fn grant_to(
     Ok((name, t.label))
 }
 
-/// Take self-service's task `key` from the account with `sid` on `dn`, an OU
-/// or the Password Settings Container: what the DC tests use to leave the
-/// domain as they found it. Whether anything was there.
-#[cfg(test)]
+/// Self-service's tasks that were given to the account with `sid`, and where:
+/// on any OU, the Users container, or the Password Settings Container. Only
+/// what is set on the place itself, in full or in part.
+pub async fn self_service_rights(conn: &mut ldap3::Ldap, base_dn: &str, sid: &[u8]) -> LdapResult<Vec<(String, &'static str)>> {
+    let (entries, _) = conn
+        .with_controls(ldap::sd_flags_dacl())
+        .with_timeout(OP_TIMEOUT)
+        .search(base_dn, Scope::Subtree, SELF_SERVICE_PLACES, vec!["nTSecurityDescriptor"])
+        .await
+        .map_err(ldap::ldap_err)?
+        .success()
+        .map_err(ldap::ldap_err)?;
+    let mut out = Vec::new();
+    for e in entries.into_iter().map(SearchEntry::construct) {
+        let Some(d) = bytes_of(&e, "nTSecurityDescriptor").and_then(|raw| Descriptor::parse(&raw).ok()) else { continue };
+        let set_here: Vec<Entry> = d.entries().into_iter().filter(|x| !x.inherited).collect();
+        for t in TASKS.iter().filter(|t| !t.offered) {
+            if t.entries(sid).iter().any(|w| set_here.iter().any(|x| x.same_grant(w))) {
+                out.push((e.dn.clone(), t.key));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Take self-service's task `key` from the account with `sid` on `dn`, an
+/// OU, the Users container or the Password Settings Container. Whether
+/// anything was there.
 pub async fn revoke_task_from_account(conn: &mut ldap3::Ldap, dn: &str, sid: &[u8], key: &str) -> LdapResult<bool> {
     let t = task(key)?;
     let (_, mut d) = read_acl(conn, dn, SELF_SERVICE_PLACES).await?;

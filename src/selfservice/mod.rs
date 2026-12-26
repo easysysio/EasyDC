@@ -55,7 +55,7 @@ pub fn port(env: Option<&str>, easydc_port: u16) -> Result<(Option<u16>, Option<
 
 // ── who is asking ────────────────────────────────────────────────────────────
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 /// A network: an address and how many of its leading bits count.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,22 +113,27 @@ pub fn set_trusted_proxies(nets: Vec<Net>) {
     let _ = PROXIES.set(nets);
 }
 
+/// One address in X-Forwarded-For, as proxies write it: alone, or with the
+/// port, `198.51.100.1:51234` or `[2001:db8::1]:51234`.
+fn hop(text: &str) -> Option<IpAddr> {
+    let t = text.trim();
+    let bracketed = || t.strip_prefix('[')?.strip_suffix(']')?.parse().ok();
+    t.parse().ok().or_else(|| t.parse::<SocketAddr>().ok().map(|a| a.ip())).or_else(bracketed)
+}
+
 /// The address a request came from: the connection's, or behind a trusted
-/// proxy the last one before it in X-Forwarded-For. An IPv6 address stands
+/// proxy the last one before it in X-Forwarded-For. What is left of an entry
+/// that cannot be read is not believed: the visitor may have sent it.
+/// An IPv6 address stands
 /// for its whole /64, which one machine can have all of.
 pub fn client(peer: IpAddr, headers: &axum::http::HeaderMap, proxies: &[Net]) -> String {
     let trusted = |ip: IpAddr| ip.is_loopback() || proxies.iter().any(|n| n.contains(ip));
     let mut client = peer.to_canonical();
     if trusted(client) {
-        let hops: Vec<IpAddr> = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .filter_map(|h| h.trim().parse::<IpAddr>().ok())
-            .collect();
-        for hop in hops.into_iter().rev() {
-            client = hop.to_canonical();
+        let lines: Vec<_> = headers.get_all("x-forwarded-for").iter().map(|v| String::from_utf8_lossy(v.as_bytes())).collect();
+        for entry in lines.iter().rev().flat_map(|l| l.rsplit(',')) {
+            let Some(ip) = hop(entry) else { break };
+            client = ip.to_canonical();
             if !trusted(client) {
                 break;
             }
@@ -189,6 +194,18 @@ mod tests {
         assert_eq!(client("10.0.0.5", &xff("6.6.6.6, 198.51.100.1")), "198.51.100.1", "only the hop the proxy saw");
         assert_eq!(client("127.0.0.1", &xff("198.51.100.2")), "198.51.100.2", "a proxy on this machine");
         assert_eq!(client("172.18.0.2", &HeaderMap::new()), "172.18.0.2");
+        // A proxy that writes the port: its entry counts, not the visitor's before it.
+        assert_eq!(client("10.0.0.5", &xff("10.1.1.1, 198.51.100.1:51234")), "198.51.100.1");
+        assert_eq!(client("10.0.0.5", &xff("6.6.6.6, [2001:db8:1:2::9]:443")), "2001:db8:1:2::/64");
+        assert_eq!(client("10.0.0.5", &xff("6.6.6.6, [2001:db8:1:2::9]")), "2001:db8:1:2::/64");
+        assert_eq!(client("10.0.0.5", &xff("6.6.6.6, unknown")), "10.0.0.5", "nothing before an entry that cannot be read");
+        assert_eq!(client("10.0.0.5", &xff("6.6.6.6, 172.16.0.9:80")), "6.6.6.6", "through two trusted proxies");
+        let mut two = xff("6.6.6.6");
+        two.append("x-forwarded-for", "198.51.100.1:5".parse().unwrap());
+        assert_eq!(client("10.0.0.5", &two), "198.51.100.1", "the last header line is the proxy's");
+        let mut odd = HeaderMap::new();
+        odd.insert("x-forwarded-for", axum::http::HeaderValue::from_bytes(b"\xff, 198.51.100.1").unwrap());
+        assert_eq!(client("10.0.0.5", &odd), "198.51.100.1");
         assert_eq!(client("2001:db8:1:2:aaaa::1", &HeaderMap::new()), "2001:db8:1:2::/64");
         assert_eq!(client("::ffff:192.0.2.9", &HeaderMap::new()), "192.0.2.9");
         assert!(super::trusted_proxies(Some("10.0.0.0/33")).is_err());

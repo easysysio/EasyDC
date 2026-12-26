@@ -88,6 +88,7 @@ systemctl start samba-ad-dc</code></pre>
                         {%- if r.description %}<div class="text-muted text-break">{{ r.description }}</div>{% endif %}
                         <div class="d-flex flex-wrap gap-1 mt-1">
                             {%- if r.state == "turned_off" %}<span class="badge bg-secondary">Turned off</span>{% endif %}
+                            {%- if r.state == "defaults" %}<span class="badge bg-info text-dark">Options for every server</span>{% endif %}
                             {%- if r.state == "ended" %}<span class="badge bg-secondary" title="Ended on {{ r.not_after }}">Ended</span>{% endif %}
                             {%- if r.state == "not_yet" %}<span class="badge bg-info text-dark" title="From {{ r.not_before }}">Not yet</span>{% endif %}
                             {%- if r.no_password %}<span class="badge bg-warning text-dark">No password</span>{% endif %}
@@ -96,23 +97,28 @@ systemctl start samba-ad-dc</code></pre>
                         </div>
                         {%- if r.not_before or r.not_after %}<div class="text-muted mt-1">{% if r.not_before %}From {{ r.not_before }}{% endif %}{% if r.not_before and r.not_after %}, {% endif %}{% if r.not_after %}until {{ r.not_after }}{% endif %}</div>{% endif %}
                         {%- if r.elsewhere %}<div class="text-muted mt-1" title="Not in OU={{ ou }}">In <code class="text-break">{{ r.elsewhere }}</code></div>{% endif %}
+                        {%- if r.state == "defaults" %}<div class="text-muted mt-1">Not a rule: sudo adds these options to every rule. EasyDC shows them, but does not change them.</div>{% endif %}
                     </td>
-                    <td class="text-break">{% if r.users %}{{ r.users | join(sep=", ") }}{% else %}<span class="text-muted">No one</span>{% endif %}</td>
+                    <td class="text-break">{% if r.users %}{{ r.users | join(sep=", ") }}{% elif r.state == "defaults" %}<span class="text-muted">Every rule</span>{% else %}<span class="text-muted">No one</span>{% endif %}</td>
                     <td class="text-break">{{ r.hosts | join(sep=", ") }}</td>
                     <td class="font-monospace text-break">{% for c in r.commands %}<div{% if c is starting_with("!") %} class="text-danger" title="Left out: easy to get around"{% endif %}>{{ c }}</div>{% endfor %}</td>
-                    <td class="text-break">{% if r.run_as_users %}{{ r.run_as_users | join(sep=", ") }}{% else %}root{% endif %}{% if r.run_as_groups %}<div class="text-muted">group {{ r.run_as_groups | join(sep=", ") }}</div>{% endif %}
+                    <td class="text-break">{% if r.run_as_users %}{{ r.run_as_users | join(sep=", ") }}{% elif r.state != "defaults" %}root{% endif %}{% if r.run_as_groups %}<div class="text-muted">group {{ r.run_as_groups | join(sep=", ") }}</div>{% endif %}
                         {%- if r.options %}<div class="text-muted font-monospace text-break">{{ r.options | join(sep=" ") }}</div>{% endif %}</td>
                     <td class="text-end text-nowrap" data-needs="admin">
+                        {%- if r.state != "defaults" %}
                         <button type="button" class="btn btn-outline-secondary btn-sm js-edit-rule" data-bs-toggle="modal" data-bs-target="#ruleModal"
                             data-rule="{{ r | json_encode }}" title="Edit" aria-label="Edit {{ r.name }}"><i class="bi bi-pencil"></i></button>
                         {%- if r.state != "turned_off" %}
                         <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#turnOffModal"
                             data-dn="{{ r.dn }}" data-name="{{ r.name }}" title="Turn off" aria-label="Turn off {{ r.name }}"><i class="bi bi-pause-circle"></i></button>
                         {%- endif %}
+                        {%- if r.name | lower != "defaults" %}
                         <button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#deleteModal"
                             data-dn="{{ r.dn }}" data-name="{{ r.name }}"
                             data-advice="{% if r.dn in safe_to_delete %}It was turned off more than {{ full_refresh_hours }} hours ago, so every server has seen that. Deleting it now is safe.{% elif r.state == 'turned_off' %}It was turned off less than {{ full_refresh_hours }} hours ago. Deleting it now is safe too: it names no one.{% else %}It still names people. Servers that have it keep using it for up to {{ full_refresh_hours }} hours after it is deleted, until SSSD reads every rule again. To stop it sooner, turn it off first: servers see that within about 15 minutes. Or run sss_cache -R on each server after deleting.{% endif %}"
                             title="Delete" aria-label="Delete {{ r.name }}"><i class="bi bi-trash"></i></button>
+                        {%- endif %}
+                        {%- endif %}
                     </td>
                 </tr>
                 {%- endfor %}
@@ -180,7 +186,7 @@ systemctl start samba-ad-dc</code></pre>
                             <button type="button" class="btn btn-outline-secondary js-add" data-to="ruleUsers">Add</button>
                         </div>
                         <textarea id="ruleUsers" name="users" class="form-control font-monospace" rows="4" spellcheck="false" placeholder="alice&#10;%linux-admins">{% if form %}{{ form.users }}{% endif %}</textarea>
-                        <div class="form-text">One a line: a user, a group as <code>%name</code>, or <code>ALL</code>. Groups count their nested groups.</div>
+                        <div class="form-text">One a line: a user, a group as <code>%name</code>, or <code>ALL</code>. Groups count their nested groups. Other forms a rule already has stay as they are.</div>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label" for="ruleHosts">On which servers</label>

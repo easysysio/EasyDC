@@ -380,9 +380,7 @@ pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &U
     {
         return Ok(false);
     }
-    if let Some(main) = settings::find_account(conn, base_dn, &d.server.bind_dn).await?
-        && main.dn.eq_ignore_ascii_case(&user.dn)
-    {
+    if settings::own_account(conn, base_dn, &d.server).await?.dn.eq_ignore_ascii_case(&user.dn) {
         return Ok(false);
     }
     // Its password signs every Kerberos ticket: nobody signs in as it.
@@ -390,6 +388,18 @@ pub async fn may_use(conn: &mut ldap3::Ldap, base_dn: &str, d: &Domain, user: &U
         return Ok(false);
     }
     Ok(d.settings.admins || !is_admin(conn, base_dn, user).await?)
+}
+
+/// The help desk gave this account a new password or unlocked it: whatever
+/// wrong ones self-service counted for it are over. The caller made the
+/// change already, so a failure here is only logged.
+pub async fn forget_wrong_passwords(conn: &mut ldap3::Ldap, server_id: i64, dn: &str) {
+    let found = conn.with_timeout(OP_TIMEOUT).search(dn, Scope::Base, "(objectClass=user)", vec!["objectGUID"]).await;
+    let entry = found.ok().and_then(|r| r.0.into_iter().next()).map(SearchEntry::construct);
+    match entry.as_ref().and_then(|e| e.bin_attrs.get("objectGUID")?.first()) {
+        Some(guid) => super::guard::succeeded(&super::guard::account_key(server_id, &guid_hex(guid))),
+        None => tracing::warn!("self-service: could not read the objectGUID of {dn}, so its count of wrong passwords stays"),
+    }
 }
 
 /// Whether only an EasyDC admin may change this account.

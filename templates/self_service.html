@@ -34,7 +34,7 @@
             <dt class="col-sm-3">Account</dt>
             <dd class="col-sm-9">
                 {% if account_name %}{{ account_name }} <span class="small text-muted font-monospace text-break">{{ saved.bind_dn }}</span>
-                {% elif account_gone %}<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>{{ saved.bind_dn }} is no longer in the domain. Choose another account below.</span>
+                {% elif account_gone %}<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>{{ saved.bind_dn }} is no longer in the domain, or was moved or renamed outside EasyDC. Choose the account again below.</span>
                 {% else %}<span class="text-muted">Not chosen yet</span>{% endif %}
             </dd>
             <dt class="col-sm-3">Users in</dt>
@@ -59,6 +59,24 @@
         {% if not ldaps %}
         <div class="alert alert-warning mt-3 mb-0"><i class="bi bi-shield-exclamation me-1"></i>
             This server's address starts with ldap://. People's passwords go to the DC, so self-service needs ldaps://. Change it with the Edit button on this server's card on the <a href="/">Servers</a> page.</div>
+        {% endif %}
+        {% if gone and gone | length > 0 %}
+        <div class="alert alert-danger mt-3 mb-0"><i class="bi bi-folder-x me-1"></i>
+            No longer in the domain, so nobody in it can sign in to self-service:
+            <ul class="mb-0 small">{% for ou in gone %}<li class="font-monospace text-break">{{ ou }}</li>{% endfor %}</ul>
+            It was renamed, moved or deleted outside EasyDC. If it has another name now, tick it below. Then save.</div>
+        {% endif %}
+        {% if unneeded and unneeded | length > 0 %}
+        <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mt-3 mb-0">
+            <div class="flex-grow-1"><i class="bi bi-person-exclamation me-1"></i>
+                {{ account_name }} still has rights that self-service no longer needs. It may:
+                <ul class="mb-0 small">{% for u in unneeded %}<li>{{ u.may }} in <span class="font-monospace text-break">{{ u.place }}</span></li>{% endfor %}</ul>
+                <span class="small">Whoever got hold of its password could use them.</span>
+            </div>
+            <form method="post" action="/servers/{{ server.id }}/self-service/revoke">
+                <button type="submit" class="btn btn-warning" data-needs="admin"><i class="bi bi-person-dash me-1"></i> Take these rights away</button>
+            </form>
+        </div>
         {% endif %}
         {% if missing_any %}
         <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2 mt-3 mb-0">
