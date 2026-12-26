@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
 ### Security
 - Self-service always refuses the account EasyDC itself signs in with, as its page says. When that account was entered as `name@domain` and had no user principal name, as Samba's own Administrator has none, EasyDC did not recognise it: it could be chosen as self-service's account if it was not an admin, and could sign in to self-service if it was not an admin or admins were allowed. If EasyDC cannot find its own account, self-service now lets nobody in. Resetting, disabling or deleting that account in EasyDC is refused in that form too.
 - Saving a sudo rule keeps its `authenticate` option. It was dropped without a word, so a rule meant to ask for a password stopped asking where sudo's defaults say not to. A rule with both `sudoRunAsUser` and the old `sudoRunAs` keeps only the first when saved, as sudo reads it.
