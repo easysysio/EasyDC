@@ -9,137 +9,9 @@ MS-ADTS to learn what is written, but do not copy its code. Some of these ideas 
 SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
 (Apache-2.0): use their docs, not their code or text.
 
-**Order, set on 2026-12-12:** 0.10.0 self-service, 0.11.0 Linux settings on users, 0.12.0
-GPO settings, 0.13.0 copy a user, then **1.0.0, the first stable version**, which later work
-builds on. Sections for released versions are at the end, for what was tested and what they
+**Order, set on 2026-12-12:** 0.11.0 Linux settings on users, 0.12.0 GPO settings, 0.13.0 copy
+a user, then **1.0.0, the first stable version**, which later work builds on. Sections for released versions are at the end, for what was tested and what they
 left.
-
-## 0.10.0: self-service for domain users
-
-A separate site where people change their own password, contact details and SSH keys. Today
-someone whose password has expired is told to change it on a computer in the domain, which a
-site with only Linux may not have.
-
-### First: what to find out on LAB
-
-- **A separate, limited bind account**, used only by self-service, with only the rights it
-  needs: to write phone, mobile, office and SSH keys, on users in OUs the admin chooses. It
-  cannot reset passwords or change groups. Find the fewest rights it needs, including to send
-  a password change and to read the password policy that applies to a user, which the lockout
-  limits need. If it cannot read that policy, find another safe way before going on. Never
-  fall back to EasyDC's main bind account. This limits the damage from a bug, but not from
-  someone who takes over EasyDC, because one program holds both accounts. Only a separate
-  program would fully protect them, so decide whether that is worth it.
-- **Changing a password with the old one.** Delete the old `unicodePwd` and add the new one in
-  one request, which makes it a change and not a reset. Check that Samba enforces the history and
-  minimum age, and that a wrong old password counts towards the lockout.
-- **An expired password, or one that must be changed.** The user cannot sign in to the DC, so
-  check that the limited account can send the change with the user's old password, and that
-  over LDAP Samba says "expired" only when the password is right. Never rely on Kerberos for
-  this: Samba Conductor found that it can say "expired" before checking the password.
-- **A new password that has not replicated yet.** Use the same DC to change the password and
-  to check it afterwards.
-
-### What LAB showed (Samba 4.19.5, 2026-12-20)
-
-- **The limited account needs only the four field writes.** A password change with the old
-  password uses the *Change Password* right, which AD gives to Everyone, so it needs no
-  delegation. It was refused a reset (`unicodePwd` without the old one) and `pwdLastSet`.
-- **Reading the policy needs nothing extra.** Any signed-in account, the limited one and the user
-  included, can read `msDS-ResultantPSO`, that PSO's settings, the domain's policy,
-  `badPwdCount`, `lockoutTime`, `msDS-User-Account-Control-Computed` and
-  `msDS-UserPasswordExpiryTimeComputed`. Windows lets only admins read PSOs, so do not count on
-  this outside Samba.
-- **Every account can write its own phone number** with no delegation, through AD's default
-  SELF rights on *Personal Information*. Check which of the four fields that covers.
-- **Samba enforces the rules on a change.** A reused password (history), one changed too soon
-  (minimum age) and one too short all come back as rc 19, `0000052D`, with the reason in the
-  text.
-- **A wrong old password counts towards the lockout.** Three wrong changes sent by the limited
-  account locked the user (rc 19, `00000056` each time). A change with the right old password
-  while locked gives `00000775`, and a sign-in gives `data 775`. So anyone who can reach the
-  page can lock an account out unless EasyDC stops first.
-- **"Must change" is only reported with the right password.** With `pwdLastSet` 0, a sign-in
-  with the right password gives `data 773` and a wrong one `data 52e`. The limited account can
-  then change it with the old password.
-- **"Expired" is also only reported with the right password.** Tested on 2026-12-21 with a
-  PSO of one day and one minute, since Samba ignores a maximum age under one day.
-  `msDS-User-Account-Control-Computed` shows 8388608 (password expired). A sign-in with the
-  right password gives `data 532` on both DCs, and a wrong one `data 52e`. The limited account
-  can change it with the old password; a wrong old password gives rc 19 `00000056`, as before.
-  After the change the flag clears and the expired old password still signs in, for the hour
-  below.
-- **The old password keeps working for an hour.** After a change or a reset, Samba accepts the
-  old password for LDAP sign-ins for 60 minutes (`old password allowed period`), though not as
-  the old password of a new change. Self-service sign-in must not take a successful sign-in to
-  mean the password is current. Decide how sessions and the docs handle that hour.
-- **The same DC takes the new password at once; another DC about 6 seconds later.** Until
-  then, the other DC answers the new password with `data 52e`, a wrong password, and still
-  takes the old one, for the hour above. So sign in and change on the same DC. Whether those
-  failed tries count towards the lockout on the other DC is not tested: Samba keeps no count
-  when there is no lockout limit.
-
-### Decided (2026-12-22)
-
-- **One program.** Self-service is a second listener in EasyDC, not a separate program. Its
-  code stays in its own module, with its own state, sessions and cookie, so it could be split
-  out later.
-- **The hour the old password still works.** For 60 minutes after a password's last change
-  (`pwdLastSet`), no SSH key can be added, except in the session that made the change, since
-  it typed the new password. Phone, mobile and office can still be changed. The page says
-  when keys can be added again.
-
-### The site
-
-- **Its own port, 4000**, serving only self-service pages, so a firewall can let users reach it
-  and block EasyDC itself. It can be changed, like `EASYDC_PORT`. Add it to the Docker image,
-  `compose.yaml`, the packages and the docs.
-- **Its own sign-in.** A separate page, cookie name, sessions table and wrong-password limits,
-  so nothing here can open an EasyDC page or pause an EasyDC sign-in. Cookies ignore the port,
-  so the names must differ. Sessions are short, hold the account's GUID and never its password,
-  and end when the password changes or the account is disabled.
-- **Off until an admin turns it on** for a domain. Users need HTTPS (EasyDC's own, or a proxy's),
-  and the DC needs `ldaps://`. With several domains, people sign in as `user@domain`.
-- **Not for admin accounts.** Refuse both bind accounts, and every account only an EasyDC
-  admin may change. Check again on every change, not only at sign-in.
-- **Protect people from lockouts.** Anyone who can open the page could lock others out of the
-  domain by guessing. Count tries per account, not per name typed (`ann`, `LAB\ann` and
-  `ann@lab.test` are one), and include every old password typed in a change. Stop before the
-  domain's limit, or the limit of the password policy that applies to the user. Limit tries
-  per address too.
-- **Say the same thing** for a wrong password, an unknown user and an account that may not use
-  it.
-- **Check where each change comes from.** Another port on the same host is the same site, so
-  `SameSite=Strict` does not stop one site from posting to the other. EasyDC already refuses
-  that (`src/origin.rs`): use the same check here.
-
-### What people can do
-
-- **Change their password**, with the current one, and see the rules that apply before they
-  type. This works at sign-in too, when the password has expired. Forgotten passwords are left
-  out (see *Maybe later*).
-- **Edit their phone, mobile and office.** Their name, email, job title, department and manager
-  are shown but stay with admins, because apps use some of them to tell who someone is.
-- **Add and remove their SSH keys**, with the same checks as the SSH keys tab. This is a separate
-  setting, off by default, and needs the schema change. Adding a key asks for the current
-  password again, because a key keeps working after a password change. After a password
-  change, show the keys, so one nobody knows can be removed.
-- **The limited bind account saves the details and keys**, because AD does not let users write
-  their own keys. Take the account only from the session, never from the request, and write
-  only the fields listed here.
-- **Record every change** in the audit log, marked as self-service, with the key's fingerprint
-  and never a password.
-
-### Before it ships
-
-- **Tests** that a self-service session opens no EasyDC page and an EasyDC session opens no
-  self-service page, that the EasyDC pages are not on port 4000, and that nobody can change
-  another account.
-- **A security review** of this part, because every domain user can reach it.
-- **Test on LAB:** right, wrong, reused and too new passwords; expired, locked and disabled
-  accounts; a password policy for one group; an admin account; and a key added here that signs
-  in on the Linux client.
-- **A docs page**, with the firewall and reverse proxy setup.
 
 ## 0.11.0: Linux settings and lockouts
 
@@ -515,6 +387,75 @@ DCs' forwarder. Raised 2026-12-12.
 # Released
 
 Kept for what was tested, and the few items each one left.
+
+## 0.10.0: self-service for domain users
+
+Released on 2026-12-22. What it does is in `docs/self-service.md`.
+
+### What LAB showed (Samba 4.19.5, 2026-12-20)
+
+- **The limited account needs only the four field writes.** A password change with the old
+  password uses the *Change Password* right, which AD gives to Everyone, so it needs no
+  delegation. It was refused a reset (`unicodePwd` without the old one) and `pwdLastSet`.
+- **Reading the policy needs nothing extra.** Any signed-in account, the limited one and the user
+  included, can read `msDS-ResultantPSO`, that PSO's settings, the domain's policy,
+  `badPwdCount`, `lockoutTime`, `msDS-User-Account-Control-Computed` and
+  `msDS-UserPasswordExpiryTimeComputed`. Windows lets only admins read PSOs, so do not count on
+  this outside Samba.
+- **Every account can write its own phone number** with no delegation, through AD's default
+  SELF rights on *Personal Information*. Check which of the four fields that covers.
+- **Samba enforces the rules on a change.** A reused password (history), one changed too soon
+  (minimum age) and one too short all come back as rc 19, `0000052D`, with the reason in the
+  text.
+- **A wrong old password counts towards the lockout.** Three wrong changes sent by the limited
+  account locked the user (rc 19, `00000056` each time). A change with the right old password
+  while locked gives `00000775`, and a sign-in gives `data 775`. So anyone who can reach the
+  page can lock an account out unless EasyDC stops first.
+- **"Must change" is only reported with the right password.** With `pwdLastSet` 0, a sign-in
+  with the right password gives `data 773` and a wrong one `data 52e`. The limited account can
+  then change it with the old password.
+- **"Expired" is also only reported with the right password.** Tested on 2026-12-21 with a
+  PSO of one day and one minute, since Samba ignores a maximum age under one day.
+  `msDS-User-Account-Control-Computed` shows 8388608 (password expired). A sign-in with the
+  right password gives `data 532` on both DCs, and a wrong one `data 52e`. The limited account
+  can change it with the old password; a wrong old password gives rc 19 `00000056`, as before.
+  After the change the flag clears and the expired old password still signs in, for the hour
+  below.
+- **The old password keeps working for an hour.** After a change or a reset, Samba accepts the
+  old password for LDAP sign-ins for 60 minutes (`old password allowed period`), though not as
+  the old password of a new change. Self-service sign-in must not take a successful sign-in to
+  mean the password is current. Decide how sessions and the docs handle that hour.
+- **The same DC takes the new password at once; another DC about 6 seconds later.** Until
+  then, the other DC answers the new password with `data 52e`, a wrong password, and still
+  takes the old one, for the hour above. So sign in and change on the same DC. Whether those
+  failed tries count towards the lockout on the other DC is not tested: Samba keeps no count
+  when there is no lockout limit.
+
+### Decided (2026-12-22)
+
+- **One program.** Self-service is a second listener in EasyDC, not a separate program. Its
+  code stays in its own module, with its own state, sessions and cookie, so it could be split
+  out later.
+- **The hour the old password still works.** For 60 minutes after a password's last change
+  (`pwdLastSet`), no SSH key can be added, except in the session that made the change, since
+  it typed the new password. Phone, mobile and office can still be changed. The page says
+  when keys can be added again.
+
+### Tested after the release
+
+- **Two domains in one EasyDC** (LAB and LAB26, 2026-12-23): the same username in both, with
+  different passwords. Sign-ins, changes, wrong-password limits and turning one domain off
+  stayed in their own domain.
+- **An SSH key added in self-service signs in on a Linux client** (Ubuntu 26.04, SSSD,
+  2026-12-26). A client keeps what it knew about a deleted user of the same name until SSSD's
+  cache runs out, 90 minutes by default.
+
+### What it left
+
+- **Say in EasyDC's log why someone was refused**, such as being in Domain Admins. The page
+  says the same for every reason, on purpose, and today the log says nothing either.
+- **Keys wait an hour after an admin sets a password**, for a new user too. The message says the
+  old password still works, which is wrong for an account that never had one.
 
 ## 0.9.x: SSSD on a DC
 
