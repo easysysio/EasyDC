@@ -419,19 +419,6 @@ async fn security_headers(mut response: axum::response::Response) -> axum::respo
     response
 }
 
-#[cfg(test)]
-mod header_tests {
-    #[tokio::test]
-    async fn every_answer_says_it_may_not_be_framed() {
-        let response = super::security_headers(axum::response::IntoResponse::into_response("page")).await;
-        let h = response.headers();
-        assert_eq!(h["x-frame-options"], "DENY");
-        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
-        assert_eq!(h["x-content-type-options"], "nosniff");
-        assert_eq!(h["referrer-policy"], "same-origin");
-    }
-}
-
 const USAGE: &str = "\
 EasyDC — a web GUI for Samba Active Directory domain controllers
 
@@ -674,5 +661,18 @@ mod port_tests {
         assert!(port(&["--wat"], None).is_err());
         // A bad environment value is reported, not silently ignored.
         assert!(port(&[], Some("nope")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    #[tokio::test]
+    async fn every_answer_says_it_may_not_be_framed() {
+        let response = super::security_headers(axum::response::IntoResponse::into_response("page")).await;
+        let h = response.headers();
+        assert_eq!(h["x-frame-options"], "DENY");
+        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["referrer-policy"], "same-origin");
     }
 }
