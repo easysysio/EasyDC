@@ -1,0 +1,14 @@
+{#-
+  The link to the repository, as Material has it but without
+  data-md-component="source": that is what makes the visitor's browser ask
+  api.github.com for the version and the stars.
+-#}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source">
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">
+    {{ config.repo_name }}
+  </div>
+</a>
