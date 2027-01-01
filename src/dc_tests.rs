@@ -630,6 +630,20 @@ async fn lock_out(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, ou: &s
     wrong().await?;
     let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
     check!(dcs.iter().any(|d| d.name == last.name && d.state == "open" && d.count == 1), "one more after the unlock: {dcs:?}");
+
+    // A password reset starts the counts again too, but does not unlock.
+    let left = lockouts::start_again(server, conn, base_dn, &name).await;
+    check!(left.is_empty(), "not started again everywhere: {left:?}");
+    let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
+    check!(clear(&dcs), "wrong passwords left after a reset: {dcs:?}");
+    for _ in 0..3 {
+        wrong().await?;
+    }
+    let locked = |d: &[OnDc]| d.iter().all(|d| d.state == "locked");
+    until(server, conn, base_dn, &name, "the second lockout is not on every DC", locked).await?;
+    let left = lockouts::start_again(server, conn, base_dn, &name).await;
+    let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
+    check!(left.is_empty() && locked(&dcs), "a reset unlocked the account: {left:?} {dcs:?}");
     let _ = there.unbind().await;
     Ok(())
 }

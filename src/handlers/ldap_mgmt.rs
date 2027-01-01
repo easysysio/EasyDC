@@ -2127,7 +2127,7 @@ pub async fn reset_password(
     };
 
     let force_change = form.force_change.is_some();
-    let result: Result<(), String> = async {
+    let result: Result<Vec<lockouts::Left>, String> = async {
         if form.password.is_empty() {
             return Err("Password cannot be empty".to_string());
         }
@@ -2136,17 +2136,36 @@ pub async fn reset_password(
         refuse_bind_reset(user.is_bind, &username)?;
         Guard::new(&mut conn, &base_dn).await?.check(&mut conn, &user.dn).await?;
         ldap::reset_password(&mut conn, &user.dn, &form.password, force_change).await?;
-        // The password is changed: a count that stays is only logged.
-        if let Err(e) = ldap::clear_wrong_passwords(&mut conn, &user.dn).await {
-            tracing::warn!("the DC's count of wrong passwords for {username} was not cleared: {e}");
-        }
+        let left = lockouts::start_again(&server, &mut conn, &base_dn, &username).await;
         directory::forget_wrong_passwords(&mut conn, id, &user.dn).await;
-        Ok(())
+        Ok(left)
     }
     .await;
-    db::log_action(&state.db, &actor, "user.reset_password", &username, Some(id), &result).await;
+    let done = format!("The password of {username} is reset");
+    after_clearing(&state, &server, &view, &actor, "user.reset_password", &username, &done, result).await
+}
 
-    after_user_action(&state, &server, &view, result).await
+/// After a reset or an unlock, which also clear the user's wrong passwords on
+/// every DC: log it, and go back to the list, naming any DC that kept them.
+#[allow(clippy::too_many_arguments)]
+async fn after_clearing(
+    state: &AppState,
+    server: &Server,
+    view: &ListView,
+    actor: &str,
+    action: &str,
+    username: &str,
+    done: &str,
+    result: Result<Vec<lockouts::Left>, String>,
+) -> Response {
+    let target = match &result {
+        Ok(left) if !left.is_empty() => format!("{username} (wrong passwords not cleared on {})", lockouts::names(left)),
+        _ => username.to_string(),
+    };
+    let logged = result.as_ref().map(|_| ()).map_err(Clone::clone);
+    db::log_action(&state.db, actor, action, &target, Some(server.id), &logged).await;
+    let shown = result.and_then(|left| if left.is_empty() { Ok(()) } else { Err(lockouts::left_over(done, &left)) });
+    after_user_action(state, server, view, shown).await
 }
 
 /// Only an EasyDC admin may change a domain admin, or a group that makes one.
@@ -2560,19 +2579,8 @@ pub async fn unlock_user(
         Ok(left)
     }
     .await;
-    let target = match &result {
-        Ok(left) if !left.is_empty() => {
-            let names: Vec<&str> = left.iter().map(|l| l.dc.as_str()).collect();
-            format!("{username} (wrong passwords not cleared on {})", crate::samba_version::join_and(&names))
-        }
-        _ => username.clone(),
-    };
-    let logged = result.as_ref().map(|_| ()).map_err(Clone::clone);
-    db::log_action(&state.db, &actor, "user.unlock", &target, Some(id), &logged).await;
-
-    // Unlocked, but not everywhere: the page says where not.
-    let shown = result.and_then(|left| if left.is_empty() { Ok(()) } else { Err(lockouts::left_over(&username, &left)) });
-    after_user_action(&state, &server, &view, shown).await
+    let done = format!("{username} is unlocked");
+    after_clearing(&state, &server, &view, &actor, "user.unlock", &username, &done, result).await
 }
 
 #[cfg(test)]

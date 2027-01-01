@@ -138,6 +138,8 @@ mapped drive, a scheduled task, a service. To find it:
   so a DC that keeps the old count locks the account again at the next wrong password there. If
   a DC could not be reached, EasyDC names it. Once it is back, open the Password tab: it says if
   the old count still matters, and **Unlock** is offered again.
+- **Reset password** clears the count on every DC in the same way, but does not unlock an account
+  that is locked.
 
 ### SSH keys
 

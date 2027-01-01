@@ -204,8 +204,9 @@
         d.textContent = text;
         return d;
     }
-    // Unlocked, but with enough wrong passwords left to lock at the next one.
-    const almost = (d, rules) => d.state === 'open' && !d.over && !!rules && rules.threshold > 0 && d.count >= rules.threshold;
+    // Not locked, but the next wrong password locks it.
+    const almost = (d, rules) => d.state === 'open' && !d.over && !!rules && rules.threshold > 0 &&
+        d.count > 0 && d.count >= rules.threshold - 1;
     const wrong = n => n === 1 ? '1 wrong password' : n + ' wrong passwords';
     function row(d, rules) {
         const li = document.createElement('li');
@@ -228,7 +229,7 @@
         if (d.last_bad) li.append(line('Last one: ' + d.last_bad));
         if (d.locked_at) li.append(line('Locked: ' + d.locked_at));
         if (almost(d, rules))
-            li.append(line('The next wrong password here locks the account again. Unlock clears this.', 'text-danger-emphasis'));
+            li.append(line('The next wrong password here locks the account. Unlock clears this.', 'text-danger-emphasis'));
         return li;
     }
     function explain(rules) {

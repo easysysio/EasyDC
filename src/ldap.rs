@@ -1995,26 +1995,6 @@ pub(crate) fn password_error(what: &str, rc: u32, text: &str) -> String {
 
 // ── unlock account ─────────────────────────────────────────────────────────────
 
-/// Start the DC's count of wrong passwords again after a password reset,
-/// which Samba does not do itself: one more would otherwise still lock the
-/// account. An account that is locked stays so, until someone unlocks it.
-pub async fn clear_wrong_passwords(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResult<()> {
-    const LOCKED: i64 = 0x10;
-    let (found, _) = ldap
-        .with_timeout(OP_TIMEOUT)
-        .search(dn, Scope::Base, "(objectClass=user)", vec!["badPwdCount", "msDS-User-Account-Control-Computed"])
-        .await
-        .map_err(ldap_err)?
-        .success()
-        .map_err(ldap_err)?;
-    let Some(e) = found.into_iter().next().map(SearchEntry::construct) else { return Ok(()) };
-    let number = |a: &str| attr(&e, a).parse::<i64>().unwrap_or(0);
-    if number("badPwdCount") == 0 || number("msDS-User-Account-Control-Computed") & LOCKED != 0 {
-        return Ok(());
-    }
-    clear_lockout(ldap, dn).await
-}
-
 /// Clear an account lockout by resetting lockoutTime to 0.
 /// Returns the DN of the user unlocked.
 pub async fn unlock_user(

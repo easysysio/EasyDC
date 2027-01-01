@@ -147,7 +147,19 @@ async fn read_on(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> Result<Op
 enum Task {
     Read,
     /// Read, then clear a lockout or a count of wrong passwords, if there is one.
-    Clear,
+    Unlock,
+    /// Read, then clear a count of wrong passwords, but leave a lockout.
+    StartAgain,
+}
+
+impl Task {
+    fn clears(self, h: &Held) -> bool {
+        match self {
+            Task::Read => false,
+            Task::Unlock => h.locked || h.count > 0,
+            Task::StartAgain => !h.locked && h.count > 0,
+        }
+    }
 }
 
 async fn ask(server: &Server, dc: &DcInfo, base_dn: &str, guid: &str, task: Task) -> Result<Option<Held>, String> {
@@ -159,8 +171,8 @@ async fn ask(server: &Server, dc: &DcInfo, base_dn: &str, guid: &str, task: Task
     let asked = async {
         let mut conn = ldap::connect_url(server, &url, Some(CONNECT)).await?;
         let mut found = read_on(&mut conn, base_dn, guid).await;
-        if let (Task::Clear, Ok(Some((dn, h)))) = (task, &found)
-            && (h.locked || h.count > 0)
+        if let Ok(Some((dn, h))) = &found
+            && task.clears(h)
             && let Err(e) = ldap::clear_lockout(&mut conn, dn).await
         {
             found = Err(e);
@@ -267,33 +279,74 @@ pub struct Left {
     pub why: String,
 }
 
+/// Do `task` on every DC but the one `conn` is on. Returns the DCs where it
+/// was not done. The change that led here is already made, so a problem is
+/// named, never a failure.
+async fn clear_others(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, guid: &str, pso: &str, task: Task) -> Vec<Left> {
+    // A policy that never locks the account does not care about the counts.
+    if rules(conn, base_dn, pso).await.is_some_and(|r| r.threshold == 0) {
+        return Vec::new();
+    }
+    let (dcs, here) = match all_dcs(conn, base_dn).await {
+        Ok(found) => found,
+        Err(why) => return vec![Left { dc: "the other DCs".to_string(), why }],
+    };
+    let mut answers = ask_others(server, &dcs, here, base_dn, guid, task).await;
+    // A DC that does not have the user yet has no wrong passwords for them.
+    let others = dcs.into_iter().enumerate().filter(|(i, _)| Some(*i) != here);
+    others.filter_map(|(i, dc)| answer(&mut answers, i).err().map(|why| Left { dc: dc.name, why })).collect()
+}
+
 /// Unlock the user on the DC `conn` is on, then clear every other DC's count
 /// of wrong passwords: an unlock is copied to them, but their counts stay, and
 /// the next wrong password there would lock the account again. Returns the
 /// user's DN and the DCs where that was not done.
 pub async fn unlock(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, username: &str) -> LdapResult<(String, Vec<Left>)> {
     let dn = ldap::unlock_user(conn, base_dn, username).await?;
-    // Unlocked: from here on a problem is named, not a failure.
-    let others = async {
-        let (guid, _) = find(conn, base_dn, username).await?;
-        let (dcs, here) = all_dcs(conn, base_dn).await?;
-        let mut answers = ask_others(server, &dcs, here, base_dn, &guid, Task::Clear).await;
-        let left = dcs.into_iter().enumerate().filter(|(i, _)| Some(*i) != here);
-        // A DC that does not have the user yet has no wrong passwords for them.
-        LdapResult::Ok(left.filter_map(|(i, dc)| answer(&mut answers, i).err().map(|why| Left { dc: dc.name, why })).collect())
+    let left = match find(conn, base_dn, username).await {
+        Ok((guid, pso)) => clear_others(server, conn, base_dn, &guid, &pso, Task::Unlock).await,
+        Err(why) => vec![Left { dc: "the other DCs".to_string(), why }],
     };
-    let left = others.await.unwrap_or_else(|why| vec![Left { dc: "the other DCs".to_string(), why }]);
     Ok((dn, left))
 }
 
-/// What to tell the admin when some DCs were not cleared.
-pub fn left_over(username: &str, left: &[Left]) -> String {
-    let names: Vec<&str> = left.iter().map(|l| l.dc.as_str()).collect();
+/// Start every DC's count of wrong passwords again after a password reset,
+/// which Samba does not do itself: what is left of the old password's would
+/// otherwise still count. An account that is locked stays so, until someone
+/// unlocks it. Returns the DCs where that was not done.
+pub async fn start_again(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, username: &str) -> Vec<Left> {
+    let here = async {
+        let (guid, pso) = find(conn, base_dn, username).await?;
+        let held = read_on(conn, base_dn, &guid).await?;
+        if let Some((dn, h)) = &held
+            && !h.locked
+            && h.count > 0
+        {
+            ldap::clear_lockout(conn, dn).await?;
+        }
+        LdapResult::Ok((guid, pso, held.is_some_and(|(_, h)| h.locked)))
+    };
+    match here.await {
+        // Unlocking clears the counts.
+        Ok((_, _, true)) => Vec::new(),
+        Ok((guid, pso, false)) => clear_others(server, conn, base_dn, &guid, &pso, Task::StartAgain).await,
+        Err(why) => vec![Left { dc: "the DCs".to_string(), why }],
+    }
+}
+
+/// "TESTDC2 and TESTDC3".
+pub fn names(left: &[Left]) -> String {
+    crate::samba_version::join_and(&left.iter().map(|l| l.dc.as_str()).collect::<Vec<_>>())
+}
+
+/// What to tell the admin when some DCs were not cleared. `done` is what was:
+/// "ann is unlocked".
+pub fn left_over(done: &str, left: &[Left]) -> String {
     let why: Vec<String> = left.iter().map(|l| format!("{}: {}", l.dc, l.why)).collect();
     format!(
-        "{username} is unlocked, but EasyDC could not clear the count of wrong passwords on {}. One more wrong password there \
-         may lock the account again. Once that is fixed, open the user's Password tab to check, and unlock again if it says so. {}",
-        crate::samba_version::join_and(&names),
+        "{done}, but EasyDC could not clear the count of wrong passwords on {}. The ones counted there may still lock the \
+         account. Once that is fixed, open the user's Password tab to check, and use Unlock if it says so. {}",
+        names(left),
         why.join(" ")
     )
 }
@@ -373,15 +426,26 @@ mod tests {
             skip_tls: false,
         };
         let down = DcInfo { dns_host_name: "127.0.0.1".into(), ..dc("DC1") };
-        assert!(ask(&server, &down, "DC=lab,DC=test", "\\00", Task::Clear).await.unwrap_err().contains("turned the connection away"));
+        assert!(ask(&server, &down, "DC=lab,DC=test", "\\00", Task::Unlock).await.unwrap_err().contains("turned the connection away"));
         let nameless = DcInfo { dns_host_name: String::new(), ..dc("DC2") };
         assert!(ask(&server, &nameless, "DC=lab,DC=test", "\\00", Task::Read).await.unwrap_err().contains("no DNS name"));
     }
 
     #[test]
+    fn a_reset_clears_a_count_but_never_unlocks() {
+        let counted = Held { count: 2, ..Held::default() };
+        let locked = Held { count: 3, locked: true, ..Held::default() };
+        let locked_elsewhere = Held { locked: true, ..Held::default() };
+        let clears = |t: Task| [Held::default(), counted, locked, locked_elsewhere].map(|h| t.clears(&h));
+        assert_eq!(clears(Task::Read), [false; 4]);
+        assert_eq!(clears(Task::StartAgain), [false, true, false, false]);
+        assert_eq!(clears(Task::Unlock), [false, true, true, true]);
+    }
+
+    #[test]
     fn the_message_names_each_dc_that_was_not_cleared() {
         let left = [Left { dc: "DC2".into(), why: "No answer.".into() }, Left { dc: "DC3".into(), why: "Refused.".into() }];
-        let m = left_over("ann", &left);
+        let m = left_over("ann is unlocked", &left);
         assert!(m.starts_with("ann is unlocked, but"), "{m}");
         assert!(m.contains("wrong passwords on DC2 and DC3.") && m.ends_with("DC2: No answer. DC3: Refused."), "{m}");
     }

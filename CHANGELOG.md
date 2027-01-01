@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Unlock** clears the user's wrong passwords on every DC, and names any DC it could not reach. DCs copy an unlock to each other, but not the count, so an account locked through another DC was locked again there by the next single wrong password.
+- **Reset password** clears the wrong passwords on every DC too, not only on the one EasyDC uses. An account that is locked stays locked.
 
 ## [0.10.1] - 2026-12-26
 

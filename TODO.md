@@ -19,7 +19,8 @@ was tested and what they left.
 - **Show lockouts on every DC.** Each DC keeps its own count of wrong passwords, and the Users
   page reads from one. For a user, show every DC's count, last wrong password and lockout time,
   to help find which DC gets the wrong passwords. A DC that cannot be reached is **unknown**.
-  Done on 2027-01-01, with **Unlock** clearing the count on every DC.
+  Done on 2027-01-01, with **Unlock** and **Reset password** clearing
+  the count on every DC.
 
 ## 0.11.0: Linux settings
 
