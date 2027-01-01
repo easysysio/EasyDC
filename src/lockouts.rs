@@ -124,9 +124,9 @@ fn report(rules: Option<Rules>, read: Vec<(DcInfo, Result<Held, String>)>, now: 
     Report { rules, dcs }
 }
 
-/// The user, found by objectGUID: on another DC a new name or place may not
-/// have arrived yet.
-async fn read_on(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> Result<Held, String> {
+/// The user's DN on this DC and what it holds; none when it does not have the
+/// user yet. Found by objectGUID: a new name or place may not have arrived.
+async fn read_on(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> Result<Option<(String, Held)>, String> {
     let (found, _) = conn
         .with_timeout(OP_TIMEOUT)
         .search(
@@ -139,13 +139,18 @@ async fn read_on(conn: &mut ldap3::Ldap, base_dn: &str, guid: &str) -> Result<He
         .map_err(ldap::ldap_err)?
         .success()
         .map_err(ldap::ldap_err)?;
-    match found.into_iter().next().map(SearchEntry::construct) {
-        Some(e) => held(&e),
-        None => Err("It does not have this user yet. Replication may be behind.".to_string()),
-    }
+    found.into_iter().next().map(SearchEntry::construct).map(|e| held(&e).map(|h| (e.dn, h))).transpose()
 }
 
-async fn ask(server: &Server, dc: &DcInfo, base_dn: &str, guid: &str) -> Result<Held, String> {
+/// What to do on a DC.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Task {
+    Read,
+    /// Read, then clear a lockout or a count of wrong passwords, if there is one.
+    Clear,
+}
+
+async fn ask(server: &Server, dc: &DcInfo, base_dn: &str, guid: &str, task: Task) -> Result<Option<Held>, String> {
     if dc.dns_host_name.is_empty() {
         return Err("It has no DNS name, so EasyDC cannot reach it.".to_string());
     }
@@ -153,14 +158,72 @@ async fn ask(server: &Server, dc: &DcInfo, base_dn: &str, guid: &str) -> Result<
         .ok_or_else(|| format!("EasyDC cannot build an address for it from {}.", server.ldap_url))?;
     let asked = async {
         let mut conn = ldap::connect_url(server, &url, Some(CONNECT)).await?;
-        let found = read_on(&mut conn, base_dn, guid).await;
+        let mut found = read_on(&mut conn, base_dn, guid).await;
+        if let (Task::Clear, Ok(Some((dn, h)))) = (task, &found)
+            && (h.locked || h.count > 0)
+            && let Err(e) = ldap::clear_lockout(&mut conn, dn).await
+        {
+            found = Err(e);
+        }
         let _ = conn.unbind().await;
-        found
+        found.map(|f| f.map(|(_, h)| h))
     };
     match tokio::time::timeout(WAIT, asked).await {
         Ok(found) => found,
         Err(_) => Err(format!("It did not answer within {} seconds.", WAIT.as_secs())),
     }
+}
+
+/// The domain's DCs, and which of them `conn` is on.
+async fn all_dcs(conn: &mut ldap3::Ldap, base_dn: &str) -> LdapResult<(Vec<DcInfo>, Option<usize>)> {
+    let config_dn = Partitions::read(conn, base_dn).await.config;
+    let dcs = health::load_dcs(conn, &config_dn).await?;
+    let name = ldap::dc_hostname(conn).await.unwrap_or_default();
+    let here = dcs.iter().position(|dc| !name.is_empty() && dc.dns_host_name.eq_ignore_ascii_case(&name));
+    Ok((dcs, here))
+}
+
+type Answers = HashMap<usize, Result<Option<Held>, String>>;
+
+/// Ask every DC but `here`, all at once. EasyDC signs in to them with the
+/// account whose password has just worked on that one.
+async fn ask_others(server: &Server, dcs: &[DcInfo], here: Option<usize>, base_dn: &str, guid: &str, task: Task) -> Answers {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, dc) in dcs.iter().enumerate().filter(|(i, _)| Some(*i) != here) {
+        let (server, dc, base_dn, guid) = (server.clone(), dc.clone(), base_dn.to_string(), guid.to_string());
+        tasks.spawn(async move { (i, ask(&server, &dc, &base_dn, &guid, task).await) });
+    }
+    let mut answers = Answers::new();
+    while let Some(done) = tasks.join_next().await {
+        if let Ok((i, a)) = done {
+            answers.insert(i, a);
+        }
+    }
+    answers
+}
+
+fn answer(answers: &mut Answers, i: usize) -> Result<Option<Held>, String> {
+    answers.remove(&i).unwrap_or_else(|| Err("EasyDC could not ask it.".to_string()))
+}
+
+/// The user's objectGUID, escaped for a filter, and the PSO that applies.
+async fn find(conn: &mut ldap3::Ldap, base_dn: &str, username: &str) -> LdapResult<(String, String)> {
+    let filter = format!("(&(objectClass=user)(sAMAccountName={}))", ldap::ldap_escape(username));
+    let (found, _) = conn
+        .with_timeout(OP_TIMEOUT)
+        .search(base_dn, Scope::Subtree, &filter, vec!["objectGUID", "msDS-ResultantPSO"])
+        .await
+        .map_err(ldap::ldap_err)?
+        .success()
+        .map_err(ldap::ldap_err)?;
+    let user = found.into_iter().next().map(SearchEntry::construct).ok_or_else(|| format!("User '{username}' not found"))?;
+    let guid = user
+        .bin_attrs
+        .get("objectGUID")
+        .and_then(|v| v.first())
+        .map(|b| b.iter().map(|x| format!("\\{x:02x}")).collect())
+        .ok_or("The DC gave no objectGUID for this user.")?;
+    Ok((guid, health::attr_ci(&user, "msDS-ResultantPSO")))
 }
 
 /// When the user's policy locks the account; none when it cannot be read. A
@@ -176,53 +239,63 @@ async fn rules(conn: &mut ldap3::Ldap, base_dn: &str, pso: &str) -> Option<Rules
 }
 
 /// Ask every DC, all at once, for what it holds about this user. `conn` is
-/// used for the DC it is on; EasyDC signs in to the others with the same
-/// account, whose password has just worked on that one.
+/// used for the DC it is on.
 pub async fn read(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, username: &str) -> LdapResult<Report> {
-    let filter = format!("(&(objectClass=user)(sAMAccountName={}))", ldap::ldap_escape(username));
-    let (found, _) = conn
-        .with_timeout(OP_TIMEOUT)
-        .search(base_dn, Scope::Subtree, &filter, vec!["objectGUID", "msDS-ResultantPSO"])
-        .await
-        .map_err(ldap::ldap_err)?
-        .success()
-        .map_err(ldap::ldap_err)?;
-    let user = found.into_iter().next().map(SearchEntry::construct).ok_or_else(|| format!("User '{username}' not found"))?;
-    let guid: String = user
-        .bin_attrs
-        .get("objectGUID")
-        .and_then(|v| v.first())
-        .map(|b| b.iter().map(|x| format!("\\{x:02x}")).collect())
-        .ok_or("The DC gave no objectGUID for this user.")?;
-    let rules = rules(conn, base_dn, &health::attr_ci(&user, "msDS-ResultantPSO")).await;
-
-    let config_dn = Partitions::read(conn, base_dn).await.config;
-    let dcs = health::load_dcs(conn, &config_dn).await?;
-    let here = ldap::dc_hostname(conn).await.unwrap_or_default();
-
-    let mut tasks = tokio::task::JoinSet::new();
-    let mut read: HashMap<usize, Result<Held, String>> = HashMap::new();
-    for (i, dc) in dcs.iter().enumerate() {
-        if !here.is_empty() && dc.dns_host_name.eq_ignore_ascii_case(&here) {
-            continue;
-        }
-        let (server, dc, base_dn, guid) = (server.clone(), dc.clone(), base_dn.to_string(), guid.clone());
-        tasks.spawn(async move { (i, ask(&server, &dc, &base_dn, &guid).await) });
+    let (guid, pso) = find(conn, base_dn, username).await?;
+    let rules = rules(conn, base_dn, &pso).await;
+    let (dcs, here) = all_dcs(conn, base_dn).await?;
+    let mut answers = ask_others(server, &dcs, here, base_dn, &guid, Task::Read).await;
+    if let Some(i) = here {
+        answers.insert(i, read_on(conn, base_dn, &guid).await.map(|f| f.map(|(_, h)| h)));
     }
-    if let Some(i) = dcs.iter().position(|dc| !here.is_empty() && dc.dns_host_name.eq_ignore_ascii_case(&here)) {
-        read.insert(i, read_on(conn, base_dn, &guid).await);
-    }
-    while let Some(done) = tasks.join_next().await {
-        if let Ok((i, h)) = done {
-            read.insert(i, h);
-        }
-    }
-    let all = dcs
+    let read = dcs
         .into_iter()
         .enumerate()
-        .map(|(i, dc)| (dc, read.remove(&i).unwrap_or_else(|| Err("EasyDC could not ask it.".to_string()))))
+        .map(|(i, dc)| {
+            let held = answer(&mut answers, i)
+                .and_then(|h| h.ok_or_else(|| "It does not have this user yet. Replication may be behind.".to_string()));
+            (dc, held)
+        })
         .collect();
-    Ok(report(rules, all, health::now_unix()))
+    Ok(report(rules, read, health::now_unix()))
+}
+
+/// A DC that may still hold the user's wrong passwords, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub dc: String,
+    pub why: String,
+}
+
+/// Unlock the user on the DC `conn` is on, then clear every other DC's count
+/// of wrong passwords: an unlock is copied to them, but their counts stay, and
+/// the next wrong password there would lock the account again. Returns the
+/// user's DN and the DCs where that was not done.
+pub async fn unlock(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, username: &str) -> LdapResult<(String, Vec<Left>)> {
+    let dn = ldap::unlock_user(conn, base_dn, username).await?;
+    // Unlocked: from here on a problem is named, not a failure.
+    let others = async {
+        let (guid, _) = find(conn, base_dn, username).await?;
+        let (dcs, here) = all_dcs(conn, base_dn).await?;
+        let mut answers = ask_others(server, &dcs, here, base_dn, &guid, Task::Clear).await;
+        let left = dcs.into_iter().enumerate().filter(|(i, _)| Some(*i) != here);
+        // A DC that does not have the user yet has no wrong passwords for them.
+        LdapResult::Ok(left.filter_map(|(i, dc)| answer(&mut answers, i).err().map(|why| Left { dc: dc.name, why })).collect())
+    };
+    let left = others.await.unwrap_or_else(|why| vec![Left { dc: "the other DCs".to_string(), why }]);
+    Ok((dn, left))
+}
+
+/// What to tell the admin when some DCs were not cleared.
+pub fn left_over(username: &str, left: &[Left]) -> String {
+    let names: Vec<&str> = left.iter().map(|l| l.dc.as_str()).collect();
+    let why: Vec<String> = left.iter().map(|l| format!("{}: {}", l.dc, l.why)).collect();
+    format!(
+        "{username} is unlocked, but EasyDC could not clear the count of wrong passwords on {}. One more wrong password there \
+         may lock the account again. Once that is fixed, open the user's Password tab to check, and unlock again if it says so. {}",
+        crate::samba_version::join_and(&names),
+        why.join(" ")
+    )
 }
 
 #[cfg(test)]
@@ -300,9 +373,17 @@ mod tests {
             skip_tls: false,
         };
         let down = DcInfo { dns_host_name: "127.0.0.1".into(), ..dc("DC1") };
-        assert!(ask(&server, &down, "DC=lab,DC=test", "\\00").await.unwrap_err().contains("turned the connection away"));
+        assert!(ask(&server, &down, "DC=lab,DC=test", "\\00", Task::Clear).await.unwrap_err().contains("turned the connection away"));
         let nameless = DcInfo { dns_host_name: String::new(), ..dc("DC2") };
-        assert!(ask(&server, &nameless, "DC=lab,DC=test", "\\00").await.unwrap_err().contains("no DNS name"));
+        assert!(ask(&server, &nameless, "DC=lab,DC=test", "\\00", Task::Read).await.unwrap_err().contains("no DNS name"));
+    }
+
+    #[test]
+    fn the_message_names_each_dc_that_was_not_cleared() {
+        let left = [Left { dc: "DC2".into(), why: "No answer.".into() }, Left { dc: "DC3".into(), why: "Refused.".into() }];
+        let m = left_over("ann", &left);
+        assert!(m.starts_with("ann is unlocked, but"), "{m}");
+        assert!(m.contains("wrong passwords on DC2 and DC3.") && m.ends_with("DC2: No answer. DC3: Refused."), "{m}");
     }
 
     #[test]

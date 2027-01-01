@@ -621,18 +621,15 @@ async fn lock_out(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, ou: &s
     let dcs = until(server, conn, base_dn, &name, "the lockout is not on every DC", |d| d.iter().all(|d| d.state == "locked")).await?;
     check!(dcs.iter().all(|d| !d.locked_at.is_empty()), "no time of the lockout: {dcs:?}");
 
-    ldap::unlock_user(conn, base_dn, &name).await?;
-    let dcs = until(server, conn, base_dn, &name, "the unlock is not on every DC", |d| d.iter().all(|d| d.state == "open")).await?;
-    eprintln!("after an unlock: {:?}", dcs.iter().map(|d| (&d.name, d.count)).collect::<Vec<_>>());
-    if several {
-        // Unlocking clears the count only on the DC that does it, so the page
-        // says that one more there locks the account again.
-        let left = dcs.iter().find(|d| d.name == last.name).map(|d| d.count);
-        check!(left == Some(3), "{} has {left:?} after the unlock", last.name);
-        wrong().await?;
-        let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
-        check!(dcs.iter().any(|d| d.name == last.name && d.state == "locked"), "one more did not lock the account: {dcs:?}");
-    }
+    // The unlock is copied to every DC, and the count is cleared on each, so
+    // one more wrong password is the first again.
+    let (_, left) = lockouts::unlock(server, conn, base_dn, &name).await?;
+    check!(left.is_empty(), "not cleared everywhere: {left:?}");
+    let clear = |d: &[OnDc]| d.iter().all(|d| d.state == "open" && d.count == 0);
+    until(server, conn, base_dn, &name, "the unlock is not on every DC", clear).await?;
+    wrong().await?;
+    let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
+    check!(dcs.iter().any(|d| d.name == last.name && d.state == "open" && d.count == 1), "one more after the unlock: {dcs:?}");
     let _ = there.unbind().await;
     Ok(())
 }

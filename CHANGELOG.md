@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Added
 - **Wrong passwords on each DC**, in a user's Password tab: every DC's count, its last wrong password and any lockout, with the DC that got the most recent one marked. DCs do not copy the count to each other, so the Users page, which reads one DC, could show none while another was getting them. A DC that does not answer is shown as unknown. The guide says how to find the computer they come from.
 
+### Fixed
+- **Unlock** clears the user's wrong passwords on every DC, and names any DC it could not reach. DCs copy an unlock to each other, but not the count, so an account locked through another DC was locked again there by the next single wrong password.
+
 ## [0.10.1] - 2026-12-26
 
 ### Security

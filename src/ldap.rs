@@ -2012,9 +2012,7 @@ pub async fn clear_wrong_passwords(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResu
     if number("badPwdCount") == 0 || number("msDS-User-Account-Control-Computed") & LOCKED != 0 {
         return Ok(());
     }
-    let mods: Vec<Mod<Vec<u8>>> = vec![Mod::Replace(sv("lockoutTime"), HashSet::from([sv("0")]))];
-    ldap.with_timeout(OP_TIMEOUT).modify(dn, mods).await.map_err(ldap_err)?.success().map_err(ldap_err)?;
-    Ok(())
+    clear_lockout(ldap, dn).await
 }
 
 /// Clear an account lockout by resetting lockoutTime to 0.
@@ -2025,14 +2023,21 @@ pub async fn unlock_user(
     username: &str,
 ) -> LdapResult<String> {
     let dn = find_user_dn(ldap, base_dn, username).await?;
-    let mods: Vec<Mod<Vec<u8>>> =
-        vec![Mod::Replace(sv("lockoutTime"), HashSet::from([sv("0")]))];
-    ldap.with_timeout(OP_TIMEOUT).modify(&dn, mods)
+    clear_lockout(ldap, &dn).await?;
+    Ok(dn)
+}
+
+/// Unlock the account on this DC, which also clears this DC's own count of
+/// wrong passwords.
+pub(crate) async fn clear_lockout(ldap: &mut ldap3::Ldap, dn: &str) -> LdapResult<()> {
+    let mods: Vec<Mod<Vec<u8>>> = vec![Mod::Replace(sv("lockoutTime"), HashSet::from([sv("0")]))];
+    ldap.with_timeout(OP_TIMEOUT)
+        .modify(dn, mods)
         .await
         .map_err(ldap_err)?
         .success()
         .map_err(dc_failed("Failed to unlock account"))?;
-    Ok(dn)
+    Ok(())
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

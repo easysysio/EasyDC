@@ -204,6 +204,8 @@
         d.textContent = text;
         return d;
     }
+    // Unlocked, but with enough wrong passwords left to lock at the next one.
+    const almost = (d, rules) => d.state === 'open' && !d.over && !!rules && rules.threshold > 0 && d.count >= rules.threshold;
     const wrong = n => n === 1 ? '1 wrong password' : n + ' wrong passwords';
     function row(d, rules) {
         const li = document.createElement('li');
@@ -225,8 +227,8 @@
         else li.append(line(never ? 'Not counted' : 'None counted'));
         if (d.last_bad) li.append(line('Last one: ' + d.last_bad));
         if (d.locked_at) li.append(line('Locked: ' + d.locked_at));
-        if (d.state === 'open' && !d.over && rules && rules.threshold && d.count >= rules.threshold)
-            li.append(line('The next wrong password here locks the account again.', 'text-danger-emphasis'));
+        if (almost(d, rules))
+            li.append(line('The next wrong password here locks the account again. Unlock clears this.', 'text-danger-emphasis'));
         return li;
     }
     function explain(rules) {
@@ -257,6 +259,9 @@
             return;
         }
         a.dcs.forEach(d => list.append(row(d, a.rules)));
+        // The list reads one DC. Another may be locked, or about to lock again.
+        if (a.dcs.some(d => d.state === 'locked' || almost(d, a.rules)))
+            modal.querySelector('.js-panel-unlock').classList.remove('d-none');
         note.textContent = explain(a.rules);
     }
     again.addEventListener('click', load);

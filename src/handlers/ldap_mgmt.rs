@@ -11,7 +11,7 @@ use super::path_segment;
 use crate::{
     access::{self, Area},
     auth::{wants_json, CurrentUser},
-    db, ldap,
+    db, ldap, lockouts,
     models::Server,
     selfservice::{directory, settings},
     AppState,
@@ -2471,13 +2471,13 @@ pub async fn password_settings(State(state): State<AppState>, Path((id, username
 
 /// GET: the user's wrong passwords and lockout on every DC, as JSON for the
 /// Password tab. Read apart from its settings: a DC that is down takes a while.
-pub async fn lockouts(State(state): State<AppState>, Path((id, username)): Path<(i64, String)>) -> Response {
+pub async fn user_lockouts(State(state): State<AppState>, Path((id, username)): Path<(i64, String)>) -> Response {
     let Some(server) = get_server(&state, id).await else {
         return axum::Json(serde_json::json!({ "error": "This server is no longer in EasyDC" })).into_response();
     };
     let read: Result<_, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
-        crate::lockouts::read(&server, &mut conn, &base_dn, &username).await
+        lockouts::read(&server, &mut conn, &base_dn, &username).await
     }
     .await;
     match read {
@@ -2553,16 +2553,26 @@ pub async fn unlock_user(
         Some(s) => s,
     };
 
-    let result: Result<(), String> = async {
+    let result: Result<Vec<lockouts::Left>, String> = async {
         let (mut conn, base_dn) = ldap::open(&server).await?;
-        let dn = ldap::unlock_user(&mut conn, &base_dn, &username).await?;
+        let (dn, left) = lockouts::unlock(&server, &mut conn, &base_dn, &username).await?;
         directory::forget_wrong_passwords(&mut conn, id, &dn).await;
-        Ok(())
+        Ok(left)
     }
     .await;
-    db::log_action(&state.db, &actor, "user.unlock", &username, Some(id), &result).await;
+    let target = match &result {
+        Ok(left) if !left.is_empty() => {
+            let names: Vec<&str> = left.iter().map(|l| l.dc.as_str()).collect();
+            format!("{username} (wrong passwords not cleared on {})", crate::samba_version::join_and(&names))
+        }
+        _ => username.clone(),
+    };
+    let logged = result.as_ref().map(|_| ()).map_err(Clone::clone);
+    db::log_action(&state.db, &actor, "user.unlock", &target, Some(id), &logged).await;
 
-    after_user_action(&state, &server, &view, result).await
+    // Unlocked, but not everywhere: the page says where not.
+    let shown = result.and_then(|left| if left.is_empty() { Ok(()) } else { Err(lockouts::left_over(&username, &left)) });
+    after_user_action(&state, &server, &view, shown).await
 }
 
 #[cfg(test)]

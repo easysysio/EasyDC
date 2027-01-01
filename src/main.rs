@@ -250,7 +250,7 @@ async fn main() {
         .route("/servers/:id/users/:username/edit", post(handlers::ldap_mgmt::update_user))
         .route("/servers/:id/users/:username/groups", get(handlers::ldap_mgmt::user_groups))
         .route("/servers/:id/users/:username/password-settings", get(handlers::ldap_mgmt::password_settings).post(handlers::ldap_mgmt::update_password_settings))
-        .route("/servers/:id/users/:username/lockouts", get(handlers::ldap_mgmt::lockouts))
+        .route("/servers/:id/users/:username/lockouts", get(handlers::ldap_mgmt::user_lockouts))
         .route("/servers/:id/users/:username/ssh-keys", get(handlers::ssh_keys::list))
         .route("/servers/:id/users/:username/ssh-keys/add", post(handlers::ssh_keys::add))
         .route("/servers/:id/users/:username/ssh-keys/remove", post(handlers::ssh_keys::remove))

@@ -103,7 +103,7 @@ saves in some countries) and tabs all work, in UTF-8 or Windows' own encoding.
   account](#finding-what-locks-an-account) below.
 - **SSH keys**, a tab in the user's details, keeps the public keys a user signs in to Linux
   servers with, so that SSSD can hand them to `sshd`. See [SSH keys](#ssh-keys) below.
-- **Unlock** clears a lockout. Locked accounts carry a **Locked** badge in the list, with
+- **Unlock** clears a lockout, and every DC's count of wrong passwords. Locked accounts carry a **Locked** badge in the list, with
   the count of bad password attempts. When the lockout duration runs out the account
   unlocks by itself, and the badge goes with it. The list shows the count of one DC; the
   Password tab shows every DC's.
@@ -134,9 +134,10 @@ mapped drive, a scheduled task, a service. To find it:
 - **Unknown** means the DC did not answer, or does not have the user yet. It never means none.
 - **Not counted** means the user's password policy never locks accounts. Samba does not count
   wrong passwords then.
-- **An unlock clears the count only on the DC that EasyDC uses.** On another DC the old count
-  stays until the policy's time is over or the user signs in there, and the next wrong password
-  there locks the account again. The tab says so where it applies.
+- **Unlock** clears the count on every DC. DCs copy an unlock to each other but not the count,
+  so a DC that keeps the old count locks the account again at the next wrong password there. If
+  a DC could not be reached, EasyDC names it. Once it is back, open the Password tab: it says if
+  the old count still matters, and **Unlock** is offered again.
 
 ### SSH keys
 
