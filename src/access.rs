@@ -354,6 +354,7 @@ mod tests {
         assert_eq!(need(&Method::GET, "/servers/:id/sudo/schema/:file"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/sudo/reach"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/users/:username/ssh-keys"), Need::Anyone);
+        assert_eq!(need(&Method::GET, "/servers/:id/users/:username/lockouts"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/schema/:file"), Need::Anyone);
         assert_eq!(need(&Method::GET, "/servers/:id/ssh-keys/status"), Need::Anyone);
     }

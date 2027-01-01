@@ -98,15 +98,45 @@ saves in some countries) and tabs all work, in UTF-8 or Windows' own encoding.
   password* is not an account flag in Active Directory but two entries in the user's
   permissions that deny the Change Password right to Everyone and to the user; EasyDC
   changes only those entries, and turning it off restores the defaults.
+- **Wrong passwords on each DC**, in the Password tab, asks every DC for the user's count of
+  wrong passwords, the last one and any lockout. See [Finding what locks an
+  account](#finding-what-locks-an-account) below.
 - **SSH keys**, a tab in the user's details, keeps the public keys a user signs in to Linux
   servers with, so that SSSD can hand them to `sshd`. See [SSH keys](#ssh-keys) below.
 - **Unlock** clears a lockout. Locked accounts carry a **Locked** badge in the list, with
   the count of bad password attempts. When the lockout duration runs out the account
-  unlocks by itself, and the badge goes with it.
+  unlocks by itself, and the badge goes with it. The list shows the count of one DC; the
+  Password tab shows every DC's.
 
 !!! note
     Anything that writes a password — creating a user, resetting a password — needs the
     server added with an `ldaps://` URL.
+
+### Finding what locks an account
+
+An account that keeps getting locked usually has an old password saved somewhere: a phone, a
+mapped drive, a scheduled task, a service. To find it:
+
+1. Open the user's **Password** tab. **Wrong passwords on each DC** marks the DC that got the
+   most recent one. Each DC counts only the wrong passwords it gets itself, while a lockout is
+   copied to all of them, so the DC that is counting is the one to look at.
+2. Have that DC log failed sign-ins. Add this to `[global]` in its `smb.conf`, or add
+   `auth_audit:2` to the `log level` line that is there, then restart Samba with
+   `sudo systemctl restart samba-ad-dc`:
+
+    ```ini
+    log level = 1 auth_audit:2
+    ```
+
+3. Wait for the next wrong password (**Check again** shows when it came), then look for the
+   username in Samba's log on that DC. The line gives the address of the computer it came from.
+
+- **Unknown** means the DC did not answer, or does not have the user yet. It never means none.
+- **Not counted** means the user's password policy never locks accounts. Samba does not count
+  wrong passwords then.
+- **An unlock clears the count only on the DC that EasyDC uses.** On another DC the old count
+  stays until the policy's time is over or the user signs in there, and the next wrong password
+  there locks the account again. The tab says so where it applies.
 
 ### SSH keys
 

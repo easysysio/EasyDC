@@ -2469,6 +2469,23 @@ pub async fn password_settings(State(state): State<AppState>, Path((id, username
     }
 }
 
+/// GET: the user's wrong passwords and lockout on every DC, as JSON for the
+/// Password tab. Read apart from its settings: a DC that is down takes a while.
+pub async fn lockouts(State(state): State<AppState>, Path((id, username)): Path<(i64, String)>) -> Response {
+    let Some(server) = get_server(&state, id).await else {
+        return axum::Json(serde_json::json!({ "error": "This server is no longer in EasyDC" })).into_response();
+    };
+    let read: Result<_, String> = async {
+        let (mut conn, base_dn) = ldap::open(&server).await?;
+        crate::lockouts::read(&server, &mut conn, &base_dn, &username).await
+    }
+    .await;
+    match read {
+        Ok(report) => axum::Json(report).into_response(),
+        Err(e) => axum::Json(serde_json::json!({ "error": e })).into_response(),
+    }
+}
+
 /// The Password tab's switches; a switch that is off is not sent.
 #[derive(Deserialize, Default)]
 #[serde(default)]

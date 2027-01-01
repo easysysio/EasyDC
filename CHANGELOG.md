@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Wrong passwords on each DC**, in a user's Password tab: every DC's count, its last wrong password and any lockout, with the DC that got the most recent one marked. DCs do not copy the count to each other, so the Users page, which reads one DC, could show none while another was getting them. A DC that does not answer is shown as unknown. The guide says how to find the computer they come from.
+
 ## [0.10.1] - 2026-12-26
 
 ### Security

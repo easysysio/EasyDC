@@ -162,6 +162,15 @@
                             To set a new password, use <strong>Reset password</strong> at the top of this panel.
                         </div>
                     </div>
+                    <div class="panel-section js-lockouts">
+                        <div class="d-flex align-items-baseline mb-2">
+                            <h3 class="h6 mb-0">Wrong passwords on each DC</h3>
+                            <button type="button" class="btn btn-link btn-sm p-0 ms-auto js-lockouts-again" data-needs="">Check again</button>
+                        </div>
+                        <div class="small text-muted js-lockouts-loading d-none" role="status">Asking every DC…</div>
+                        <ul class="list-group mb-2 js-lockouts-list"></ul>
+                        <div class="form-text js-lockouts-note"></div>
+                    </div>
                     <div class="panel-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="offcanvas">Close</button>
                         <button type="submit" class="btn btn-primary js-password-save">Save</button>

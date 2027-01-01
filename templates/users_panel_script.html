@@ -180,6 +180,97 @@
     });
 })();
 
+// The Password tab's wrong passwords on each DC: read on their own, since a DC
+// that is down takes seconds to give up on.
+(function () {
+    const modal = userPanel;
+    const section = modal.querySelector('.js-lockouts');
+    const list = section.querySelector('.js-lockouts-list');
+    const note = section.querySelector('.js-lockouts-note');
+    const loading = section.querySelector('.js-lockouts-loading');
+    const again = section.querySelector('.js-lockouts-again');
+    const tab = modal.querySelector('.js-password-tab');
+    let user = null, asked = 0;
+
+    function badge(text, cls) {
+        const b = document.createElement('span');
+        b.className = 'badge ms-2 ' + cls;
+        b.textContent = text;
+        return b;
+    }
+    function line(text, cls) {
+        const d = document.createElement('div');
+        d.className = 'small ' + (cls || 'text-muted');
+        d.textContent = text;
+        return d;
+    }
+    const wrong = n => n === 1 ? '1 wrong password' : n + ' wrong passwords';
+    function row(d, rules) {
+        const li = document.createElement('li');
+        li.className = 'list-group-item';
+        const name = document.createElement('div');
+        name.className = 'fw-medium';
+        name.textContent = d.name;
+        name.title = 'Site: ' + d.site;
+        li.append(name);
+        if (d.state === 'unknown') {
+            name.append(badge('Unknown', 'bg-secondary-subtle text-secondary-emphasis'));
+            li.append(line(d.note, 'text-break'));
+            return li;
+        }
+        if (d.state === 'locked') name.append(badge('Locked', 'bg-danger-subtle text-danger-emphasis'));
+        if (d.newest) name.append(badge('Most recent', 'bg-warning-subtle text-warning-emphasis'));
+        const never = rules && rules.threshold === 0;
+        if (d.count) li.append(line(wrong(d.count) + (d.over ? ', too long ago to count' : ''), 'text-body'));
+        else li.append(line(never ? 'Not counted' : 'None counted'));
+        if (d.last_bad) li.append(line('Last one: ' + d.last_bad));
+        if (d.locked_at) li.append(line('Locked: ' + d.locked_at));
+        if (d.state === 'open' && !d.over && rules && rules.threshold && d.count >= rules.threshold)
+            li.append(line('The next wrong password here locks the account again.', 'text-danger-emphasis'));
+        return li;
+    }
+    function explain(rules) {
+        if (!rules) return 'EasyDC could not read the password policy that applies to this user.';
+        if (!rules.threshold) return 'This user\'s password policy never locks accounts, and Samba does not count wrong passwords then.';
+        return 'This user\'s password policy locks the account after ' + wrong(rules.threshold) +
+            (rules.window_minutes ? ', each within ' + rules.window_minutes + ' min of the one before' : '') +
+            '. Each DC counts only the ones it gets itself; a lockout is copied to all of them.';
+    }
+    async function load() {
+        const mine = ++asked;
+        list.replaceChildren();
+        note.textContent = '';
+        loading.classList.remove('d-none');
+        again.disabled = true;
+        let a;
+        try {
+            a = await (await fetch(userUrl(user, 'lockouts'), { headers: { Accept: 'application/json' } })).json();
+        } catch (e) {
+            a = { error: 'EasyDC did not answer as expected.' };
+        }
+        // Another user was opened meanwhile: theirs is the one to show.
+        if (mine !== asked) return;
+        loading.classList.add('d-none');
+        again.disabled = false;
+        if (a.error) {
+            note.textContent = a.error;
+            return;
+        }
+        a.dcs.forEach(d => list.append(row(d, a.rules)));
+        note.textContent = explain(a.rules);
+    }
+    again.addEventListener('click', load);
+    modal.addEventListener('easydc:open', function (event) {
+        user = event.detail.dataset.user;
+        asked++;
+        list.replaceChildren();
+        note.textContent = '';
+        loading.classList.add('d-none');
+        if (tab.classList.contains('active')) load();
+    });
+    tab.addEventListener('show.bs.tab', load);
+})();
+
 // The panel's SSH keys tab: read when it is opened, changed in place.
 (function () {
     const modal = userPanel;

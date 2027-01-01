@@ -534,6 +534,109 @@ async fn every_dcs_sysvol_is_compared() {
     .await;
 }
 
+/// Wrong passwords sent to the last DC show there and nowhere else; the
+/// lockout they cause shows on all. With one DC, that DC is both.
+#[tokio::test]
+#[ignore = "needs a test DC: set EASYDC_TEST_DC"]
+async fn wrong_passwords_show_on_the_dc_that_got_them() {
+    in_test_ou(async |server, conn, base_dn, ou| {
+        let pso = unique("EasyDC test pso ");
+        let result = lock_out(server, conn, base_dn, ou, &pso).await;
+        if let Err(e) = ldap::delete_pso(conn, base_dn, &pso).await {
+            eprintln!("could not delete the test PSO {pso}: {e}");
+        }
+        result
+    })
+    .await;
+}
+
+async fn lock_out(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, ou: &str, pso: &str) -> LdapResult<()> {
+    use crate::lockouts::{self, OnDc};
+
+    let (name, right) = (unique("ezl"), password());
+    let user = ldap::NewUser {
+        username: &name,
+        first_name: "Test",
+        last_name: &name,
+        email: "",
+        password: &right,
+        profile: Default::default(),
+        parent: ou,
+        must_change: false,
+    };
+    ldap::create_user(conn, base_dn, &user).await?;
+    let policy = ldap::PasswordPolicy { lockout_threshold: 3, lockout_minutes: 5, observation_minutes: 5, ..Default::default() };
+    let settings = ldap::PsoSettings { name: pso, description: "Made by EasyDC's DC tests; safe to delete.", precedence: 76, policy };
+    ldap::create_pso(conn, base_dn, &settings).await?;
+    ldap::apply_pso(conn, base_dn, pso, &name).await?;
+
+    /// Ask until every DC is as it should be: changes take a while to arrive.
+    async fn until(server: &Server, conn: &mut ldap3::Ldap, base_dn: &str, name: &str, what: &str, done: impl Fn(&[OnDc]) -> bool) -> LdapResult<Vec<OnDc>> {
+        let mut dcs = Vec::new();
+        for _ in 0..40 {
+            dcs = lockouts::read(server, conn, base_dn, name).await?.dcs;
+            if done(&dcs) {
+                return Ok(dcs);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        Err(format!("{what}: {dcs:?}"))
+    }
+    until(server, conn, base_dn, &name, "the new user is not on every DC", |d| !d.is_empty() && d.iter().all(|d| d.state == "open")).await?;
+
+    let config = crate::fsmo::Partitions::read(conn, base_dn).await.config;
+    let last = crate::health::load_dcs(conn, &config).await?.pop().ok_or("no DC is listed")?;
+    let url = crate::replication::url_for_host(&server.ldap_url, &last.dns_host_name).ok_or("no address for the last DC")?;
+    let dn = ldap::find_user_for_change(conn, base_dn, &name, &server.bind_dn).await?.dn;
+    // The policy has to be there too, or the DC does not count.
+    let mut there = ldap::connect_url(server, &url, None).await?;
+    let mut applies = false;
+    for _ in 0..40 {
+        applies = lockouts::read(server, &mut there, base_dn, &name).await?.rules.is_some_and(|r| r.threshold == 3);
+        if applies {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    check!(applies, "the test policy did not reach {}", last.name);
+    let wrong = async || -> LdapResult<()> {
+        let mut c = ldap::connect_only(server, &url, None).await?;
+        let refused = c.simple_bind(&dn, "Not-the-password-1").await.map_err(ldap::ldap_err)?.rc;
+        let _ = c.unbind().await;
+        check!(refused == 49, "a wrong password got rc {refused}");
+        Ok(())
+    };
+
+    wrong().await?;
+    wrong().await?;
+    let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
+    let several = dcs.len() > 1;
+    for d in &dcs {
+        let (count, newest) = if d.name == last.name { (2, several) } else { (0, false) };
+        check!(d.state == "open" && d.count == count && d.newest == newest && !d.over, "after two at {}: {d:?}", last.name);
+        check!(d.last_bad.is_empty() == (count == 0), "the last one on {}: {d:?}", d.name);
+    }
+
+    wrong().await?;
+    let dcs = until(server, conn, base_dn, &name, "the lockout is not on every DC", |d| d.iter().all(|d| d.state == "locked")).await?;
+    check!(dcs.iter().all(|d| !d.locked_at.is_empty()), "no time of the lockout: {dcs:?}");
+
+    ldap::unlock_user(conn, base_dn, &name).await?;
+    let dcs = until(server, conn, base_dn, &name, "the unlock is not on every DC", |d| d.iter().all(|d| d.state == "open")).await?;
+    eprintln!("after an unlock: {:?}", dcs.iter().map(|d| (&d.name, d.count)).collect::<Vec<_>>());
+    if several {
+        // Unlocking clears the count only on the DC that does it, so the page
+        // says that one more there locks the account again.
+        let left = dcs.iter().find(|d| d.name == last.name).map(|d| d.count);
+        check!(left == Some(3), "{} has {left:?} after the unlock", last.name);
+        wrong().await?;
+        let dcs = lockouts::read(server, conn, base_dn, &name).await?.dcs;
+        check!(dcs.iter().any(|d| d.name == last.name && d.state == "locked"), "one more did not lock the account: {dcs:?}");
+    }
+    let _ = there.unbind().await;
+    Ok(())
+}
+
 /// A sudo rule from start to end, in OU=SUDOers. On a domain without sudo's
 /// schema it is skipped, unless EASYDC_TEST_DC_SUDO is set, as CI does after
 /// adding the schema to its DCs.

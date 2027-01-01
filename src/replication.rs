@@ -182,7 +182,7 @@ fn span(secs: i64) -> String {
     }
 }
 
-fn ago(secs: i64) -> String {
+pub(crate) fn ago(secs: i64) -> String {
     if secs < 10 { "just now".to_string() } else { format!("{} ago", span(secs)) }
 }
 

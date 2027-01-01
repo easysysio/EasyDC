@@ -9,11 +9,18 @@ MS-ADTS to learn what is written, but do not copy its code. Some of these ideas 
 SAMADCON (AGPL-3.0), Samba Conductor (Apache-2.0), samba-admin-webapp (MIT) and Nelsar Axia
 (Apache-2.0): use their docs, not their code or text.
 
-**Order, set on 2026-12-12:** 0.11.0 Linux settings on users, 0.12.0 GPO settings, 0.13.0 copy
-a user, then **1.0.0, the first stable version**, which later work builds on. Sections for released versions are at the end, for what was tested and what they
-left.
+**Order, set on 2026-12-12, changed on 2027-01-01:** 0.10.2 lockouts on every DC, 0.11.0 Linux
+settings on users, 0.12.0 GPO settings, 0.13.0 copy a user, then **1.0.0, the first stable
+version**, which later work builds on. Sections for released versions are at the end, for what
+was tested and what they left.
 
-## 0.11.0: Linux settings and lockouts
+## 0.10.2: lockouts on every DC
+
+- **Show lockouts on every DC.** Each DC keeps its own count of wrong passwords, and the Users
+  page reads from one. For a user, show every DC's count, last wrong password and lockout time,
+  to help find which DC gets the wrong passwords. A DC that cannot be reached is **unknown**.
+
+## 0.11.0: Linux settings
 
 - **Linux settings on a user:** login shell, home folder, UID and GID. SSSD often makes its own
   IDs and ignores these, so say when they apply. Changing a UID can cut people off from their
@@ -22,9 +29,6 @@ left.
 - **UIDs and GIDs done properly:** suggest the next free ID, and add a health check for users
   or groups that share one. Duplicates mix up file permissions without any error, above all
   across NFS shares.
-- **Show lockouts on every DC.** Each DC keeps its own count of wrong passwords, and the Users
-  page reads from one. For a user, show every DC's count, last wrong password and lockout time,
-  to help find which DC gets the wrong passwords. A DC that cannot be reached is **unknown**.
 
 ## 0.12.0: GPO links, then GPO settings
 
